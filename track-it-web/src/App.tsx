@@ -595,12 +595,12 @@ export default function App() {
 
   return (
     <div
+      className="app-shell"
       style={{
         minHeight: "100vh",
         background: theme.pageBg,
         color: theme.text,
         fontFamily: "system-ui, sans-serif",
-        padding: "24px 16px 64px",
         transition: "background 150ms ease, color 150ms ease",
       }}
     >
@@ -1077,29 +1077,15 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
-                gap: 16,
-              }}
-            >
+            <div className="tracker-grid">
               {visibleCounters.map((c) => (
                 <div
                   key={c.id}
                   onClick={() => handleTap(c, 1)}
+                  className="tracker-card"
                   style={{
                     background: c.color,
                     color: "#FFFFFF",
-                    borderRadius: 20,
-                    padding: 20,
-                    cursor: "pointer",
-                    userSelect: "none",
-                    display: "flex",
-                    flexDirection: "column",
-                    justifyContent: "space-between",
-                    minHeight: 170,
-                    boxShadow: "0 10px 20px rgba(0,0,0,0.20)",
                   }}
                 >
                   <div
@@ -1107,54 +1093,52 @@ export default function App() {
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "start",
+                      gap: 4,
                     }}
                   >
-                    <span style={{ fontSize: 30 }}>{c.icon}</span>
+                    <span className="tracker-card-icon">{c.icon}</span>
                     <div
-                      style={{ display: "flex", gap: 6 }}
+                      className="tracker-card-actions"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
                         onClick={() => setActiveCounterId(c.id)}
                         title="Open details, calendar & stats"
-                        style={tileBtnStyle}
+                        className="tile-btn"
                       >
                         <BarChart3 size={14} />
                       </button>
                       <button
                         onClick={() => handleTap(c, -1)}
                         title="Undo / subtract"
-                        style={tileBtnStyle}
+                        className="tile-btn"
                       >
                         <Minus size={14} />
                       </button>
                       <button
                         onClick={() => handleManualReset(c)}
                         title="Reset to 0"
-                        style={tileBtnStyle}
+                        className="tile-btn"
                       >
                         <RotateCcw size={14} />
                       </button>
                       <button
                         onClick={() => handleDelete(c)}
                         title="Delete tracker"
-                        style={tileBtnStyle}
+                        className="tile-btn"
                       >
                         <Trash2 size={14} />
                       </button>
                     </div>
                   </div>
 
-                  <div style={{ margin: "12px 0" }}>
-                    <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 1 }}>
+                  <div style={{ margin: "6px 0" }}>
+                    <div className="tracker-card-count">
                       {isViewingToday ? (
                         <>
                           {c.currentCount}
                           {c.goal ? (
-                            <span style={{ fontSize: 18, fontWeight: 500, opacity: 0.8 }}>
-                              {" "}
-                              / {c.goal}
-                            </span>
+                            <span className="tracker-card-goal"> / {c.goal}</span>
                           ) : null}
                         </>
                       ) : loadingSelectedDay ? (
@@ -1163,33 +1147,23 @@ export default function App() {
                         <>
                           {dayCounts[c.id] ?? 0}
                           {c.resetPeriod === "daily" && c.goal ? (
-                            <span style={{ fontSize: 18, fontWeight: 500, opacity: 0.8 }}>
-                              {" "}
-                              / {c.goal}
-                            </span>
+                            <span className="tracker-card-goal"> / {c.goal}</span>
                           ) : null}
                         </>
                       )}
                     </div>
                   </div>
 
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 8,
-                    }}
-                  >
-                    <span style={{ fontWeight: 600, fontSize: 16 }}>{c.title}</span>
-                    <div style={{ display: "flex", gap: 5, alignItems: "center", flexShrink: 0 }}>
+                  <div className="tracker-card-footer">
+                    <span className="tracker-card-title">{c.title}</span>
+                    <div className="tracker-card-badges">
                       {c.group && (
                         <span
                           style={{
                             fontSize: 10,
                             textTransform: "uppercase",
                             background: "rgba(0,0,0,0.25)",
-                            padding: "3px 7px",
+                            padding: "2px 6px",
                             borderRadius: 99,
                           }}
                         >
@@ -1199,10 +1173,10 @@ export default function App() {
                       {!isViewingToday ? (
                         <span
                           style={{
-                            fontSize: 11,
+                            fontSize: 10,
                             textTransform: "uppercase",
                             background: "rgba(0,0,0,0.25)",
-                            padding: "3px 8px",
+                            padding: "2px 7px",
                             borderRadius: 99,
                           }}
                         >
@@ -1212,10 +1186,10 @@ export default function App() {
                         c.resetPeriod !== "none" && (
                           <span
                             style={{
-                              fontSize: 11,
+                              fontSize: 10,
                               textTransform: "uppercase",
                               background: "rgba(0,0,0,0.25)",
-                              padding: "3px 8px",
+                              padding: "2px 7px",
                               borderRadius: 99,
                             }}
                           >
@@ -1256,14 +1230,3 @@ export default function App() {
     </div>
   );
 }
-
-const tileBtnStyle: React.CSSProperties = {
-  background: "rgba(0,0,0,0.25)",
-  border: "none",
-  color: "#fff",
-  borderRadius: 8,
-  padding: 6,
-  cursor: "pointer",
-  display: "grid",
-  placeItems: "center",
-};

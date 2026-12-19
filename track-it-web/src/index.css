@@ -16,3 +16,133 @@ body {
     transform: rotate(360deg);
   }
 }
+
+.app-shell {
+  padding: 24px 16px 64px;
+}
+
+.tracker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 16px;
+}
+
+.tracker-card {
+  border-radius: 20px;
+  padding: 20px;
+  min-height: 170px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.2);
+}
+
+.tracker-card-icon {
+  font-size: 30px;
+  line-height: 1;
+}
+
+.tracker-card-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.tile-btn {
+  background: rgba(0, 0, 0, 0.25);
+  border: none;
+  color: #ffffff;
+  border-radius: 8px;
+  padding: 6px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.tracker-card-count {
+  font-size: 44px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.tracker-card-goal {
+  font-size: 18px;
+  font-weight: 500;
+  opacity: 0.8;
+}
+
+.tracker-card-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.tracker-card-title {
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.tracker-card-badges {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 600px) {
+  .app-shell {
+    padding: 16px 12px 56px;
+  }
+
+  .tracker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .tracker-card {
+    aspect-ratio: 1 / 1;
+    min-height: 0;
+    border-radius: 18px;
+    padding: 13px;
+  }
+
+  .tracker-card-icon {
+    font-size: 23px;
+  }
+
+  .tracker-card-actions {
+    gap: 4px;
+  }
+
+  .tile-btn {
+    padding: 5px;
+    border-radius: 7px;
+  }
+
+  .tracker-card-count {
+    font-size: 36px;
+  }
+
+  .tracker-card-goal {
+    font-size: 15px;
+  }
+
+  .tracker-card-footer {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+  }
+
+  .tracker-card-title {
+    font-size: 14px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+}
