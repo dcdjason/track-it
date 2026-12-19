@@ -576,6 +576,68 @@ export interface StarterTemplate {
   resetPeriod: ResetPeriod;
 }
 
+export const ADMIN_EMAIL = "dcdjason@gmail.com";
+export const APP_PUBLIC_URL = "https://track-it-79d95.web.app";
+
+export interface AllowedUserInvite {
+  email: string;
+  name: string | null;
+  invitedBy: string | null;
+  invitedAt: Date | null;
+}
+
+export async function fetchAllowedUsers(): Promise<AllowedUserInvite[]> {
+  const snap = await getDocs(collection(db, "allowedUsers"));
+  const list: AllowedUserInvite[] = [];
+  snap.forEach((docSnap) => {
+    const data = docSnap.data();
+    const ts = data.invitedAt instanceof Timestamp ? data.invitedAt.toDate() : null;
+    list.push({
+      email: (data.email ?? docSnap.id).toLowerCase(),
+      name: data.name ?? null,
+      invitedBy: data.invitedBy ?? null,
+      invitedAt: ts,
+    });
+  });
+  list.sort((a, b) => (b.invitedAt?.getTime() ?? 0) - (a.invitedAt?.getTime() ?? 0));
+  return list;
+}
+
+export async function addAllowedUser(
+  rawEmail: string,
+  name: string | null,
+  invitedBy: string | null
+): Promise<AllowedUserInvite> {
+  const email = rawEmail.trim().toLowerCase();
+  const cleanName = name?.trim() || null;
+  await setDoc(
+    doc(db, "allowedUsers", email),
+    {
+      email,
+      name: cleanName,
+      invitedBy,
+      invitedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  return {
+    email,
+    name: cleanName,
+    invitedBy,
+    invitedAt: new Date(),
+  };
+}
+
+export async function revokeAllowedUser(rawEmail: string): Promise<void> {
+  const email = rawEmail.trim().toLowerCase();
+  await deleteDoc(doc(db, "allowedUsers", email));
+}
+
+export function buildInviteMessage(email: string, name?: string | null): string {
+  const greeting = name ? `Hi ${name},` : "Hi,";
+  return `${greeting}\n\nYou've been invited to Track It!\n\nOpen ${APP_PUBLIC_URL} and sign in with your Google account (${email}) to set up your own private trackers, calendar history, and statistics.\n\nTip: On iPhone or Android, you can also tap Share → "Add to Home Screen" to use it like an app!`;
+}
+
 export const STARTER_TEMPLATES: StarterTemplate[] = [
   {
     title: "Water",

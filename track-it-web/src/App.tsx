@@ -21,11 +21,14 @@ import {
   RotateCcw,
   Sun,
   Trash2,
+  UserPlus,
 } from "lucide-react";
 import { CounterDetailModal } from "./CounterDetailModal";
 import { auth, db, googleProvider } from "./firebase";
+import { InvitesModal } from "./InvitesModal";
 import { StatisticsView } from "./StatisticsView";
 import {
+  ADMIN_EMAIL,
   COLOR_SWATCHES,
   deleteCounterWithSubcollections,
   loadAndSyncUserProfile,
@@ -59,6 +62,7 @@ export default function App() {
   const [view, setView] = useState<AppView>("trackers");
   const [themeMode, setThemeMode] = useState<ThemeMode>(getInitialTheme);
   const [showAdd, setShowAdd] = useState(false);
+  const [showInvites, setShowInvites] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<string>("ALL");
   const [activeCounterId, setActiveCounterId] = useState<string | null>(null);
   const [addingStarter, setAddingStarter] = useState<string | null>(null);
@@ -171,6 +175,7 @@ export default function App() {
     };
   }, [user]);
 
+  const isAdmin = (user?.email ?? "").toLowerCase() === ADMIN_EMAIL;
   const accessDenied = Boolean(user && deniedUid === user.uid);
   const userCounters = useMemo(
     () => (user && !accessDenied ? counters : []),
@@ -470,7 +475,26 @@ export default function App() {
                 {user.displayName ? `${user.displayName} • ${user.email}` : user.email}
               </span>
             </div>
-            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              {isAdmin && (
+                <button
+                  onClick={() => setShowInvites(true)}
+                  style={{
+                    background: theme.surface,
+                    color: theme.text,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: 10,
+                    padding: "10px 14px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <UserPlus size={17} /> Invites
+                </button>
+              )}
               <button
                 onClick={() => setView("statistics")}
                 style={{
@@ -879,6 +903,14 @@ export default function App() {
           counter={activeCounter}
           theme={theme}
           onClose={() => setActiveCounterId(null)}
+        />
+      )}
+
+      {showInvites && isAdmin && user.email && (
+        <InvitesModal
+          adminEmail={user.email}
+          theme={theme}
+          onClose={() => setShowInvites(false)}
         />
       )}
     </div>

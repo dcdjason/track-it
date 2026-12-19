@@ -2,14 +2,22 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isAllowedUser() {
+    function isAdmin() {
       return request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email.lower() in [
-          'dcdjason@gmail.com'
-          // Add invited users' lowercase Google email addresses below, separated by commas:
-          // 'friend@gmail.com',
-        ];
+        && request.auth.token.email.lower() == 'dcdjason@gmail.com';
+    }
+
+    function isAllowedUser() {
+      return isAdmin() || (
+        request.auth != null
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/allowedUsers/$(request.auth.token.email.lower()))
+      );
+    }
+
+    match /allowedUsers/{email} {
+      allow read, write: if isAdmin();
     }
 
     match /users/{userId} {
