@@ -106,6 +106,13 @@ export function InvitesModal({ adminEmail, theme, onClose }: InvitesModalProps) 
     return `mailto:${encodeURIComponent(invite.email)}?subject=${subject}&body=${body}`;
   };
 
+  const buildGmailHref = (invite: AllowedUserInvite) => {
+    const to = encodeURIComponent(invite.email);
+    const subject = encodeURIComponent("You're invited to Track It!");
+    const body = encodeURIComponent(buildInviteMessage(invite.email, invite.name));
+    return `https://mail.google.com/mail/?view=cm&fs=1&to=${to}&su=${subject}&body=${body}`;
+  };
+
   const inputStyle: React.CSSProperties = {
     width: "100%",
     padding: "10px 12px",
@@ -274,7 +281,9 @@ export function InvitesModal({ adminEmail, theme, onClose }: InvitesModalProps) 
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               <a
-                href={buildMailtoHref(justAdded)}
+                href={buildGmailHref(justAdded)}
+                target="_blank"
+                rel="noreferrer"
                 style={{
                   background: "#16A34A",
                   color: "#FFFFFF",
@@ -288,7 +297,7 @@ export function InvitesModal({ adminEmail, theme, onClose }: InvitesModalProps) 
                   gap: 6,
                 }}
               >
-                <Mail size={14} /> Open in Email App
+                <Mail size={14} /> Send via Gmail
               </a>
               <button
                 type="button"
@@ -317,6 +326,24 @@ export function InvitesModal({ adminEmail, theme, onClose }: InvitesModalProps) 
                   </>
                 )}
               </button>
+              <a
+                href={buildMailtoHref(justAdded)}
+                style={{
+                  background: theme.surface,
+                  color: theme.textMuted,
+                  border: `1px solid ${theme.border}`,
+                  textDecoration: "none",
+                  borderRadius: 9,
+                  padding: "7px 11px",
+                  fontWeight: 600,
+                  fontSize: 12,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                }}
+              >
+                Default Mail App
+              </a>
             </div>
           </div>
         )}
@@ -437,8 +464,10 @@ export function InvitesModal({ adminEmail, theme, onClose }: InvitesModalProps) 
 
                   <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                     <a
-                      href={buildMailtoHref(inv)}
-                      title="Send invite email"
+                      href={buildGmailHref(inv)}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Send invite via Gmail"
                       style={{
                         background: theme.surfaceAlt,
                         color: theme.textMuted,
