@@ -2,9 +2,14 @@ import { initializeApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { getFirestore } from "firebase/firestore";
 
+const authDomain =
+  typeof window !== "undefined" && window.location.hostname === "track-it-79d95.web.app"
+    ? "track-it-79d95.web.app"
+    : "track-it-79d95.firebaseapp.com";
+
 const firebaseConfig = {
   apiKey: "AIzaSyB63v0GXomaFLI0joVExTHxAPn8Iz95YmA",
-  authDomain: "track-it-79d95.firebaseapp.com",
+  authDomain,
   projectId: "track-it-79d95",
   storageBucket: "track-it-79d95.firebasestorage.app",
   messagingSenderId: "600538564008",

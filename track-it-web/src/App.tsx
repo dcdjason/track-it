@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from "firebase/auth";
 import {
   addDoc,
   collection,
@@ -124,6 +131,10 @@ export default function App() {
   }, [themeMode, theme.pageBg, theme.text]);
 
   useEffect(() => {
+    getRedirectResult(auth).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg) setAuthError(msg);
+    });
     return onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthReady(true);
@@ -423,6 +434,11 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code ?? "";
+      if (code === "auth/popup-blocked") {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes("popup-closed-by-user")) {
         setAuthError(msg);
