@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import {
   addDoc,
@@ -10,63 +10,71 @@ import {
   orderBy,
   query,
   serverTimestamp,
-  Timestamp,
   updateDoc,
 } from "firebase/firestore";
-import { LogOut, Minus, Plus, RotateCcw, Trash2 } from "lucide-react";
+import {
+  BarChart3,
+  LogOut,
+  Minus,
+  Moon,
+  Plus,
+  RotateCcw,
+  Sun,
+  Trash2,
+} from "lucide-react";
+import { CounterDetailModal } from "./CounterDetailModal";
 import { auth, db, googleProvider } from "./firebase";
+import { StatisticsView } from "./StatisticsView";
+import {
+  COLOR_SWATCHES,
+  needsReset,
+  type Counter,
+  type ResetPeriod,
+} from "./statsUtils";
+import { THEMES, type ThemeMode } from "./theme";
 
-type ResetPeriod = "none" | "daily" | "weekly" | "monthly";
+type AppView = "trackers" | "statistics";
 
-interface Counter {
-  id: string;
-  title: string;
-  icon: string;
-  color: string;
-  step: number;
-  goal: number | null;
-  resetPeriod: ResetPeriod;
-  currentCount: number;
-  lastResetAt?: Timestamp | null;
-}
-
-const COLORS = ["#2563EB", "#0D9488", "#D97706", "#DC2626", "#7C3AED", "#16A34A"];
-
-function needsReset(period: ResetPeriod, lastReset?: Timestamp | null): boolean {
-  if (period === "none" || !lastReset) return false;
-  const last = lastReset.toDate();
-  const now = new Date();
-
-  if (period === "daily") {
-    return last.toDateString() !== now.toDateString();
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem("track-it-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // ignore storage errors
   }
-  if (period === "weekly") {
-    const startOfWeek = (d: Date) => {
-      const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-      copy.setDate(copy.getDate() - copy.getDay());
-      return copy.getTime();
-    };
-    return startOfWeek(last) !== startOfWeek(now);
-  }
-  if (period === "monthly") {
-    return last.getFullYear() !== now.getFullYear() || last.getMonth() !== now.getMonth();
-  }
-  return false;
+  return "dark";
 }
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [counters, setCounters] = useState<Counter[]>([]);
+  const [view, setView] = useState<AppView>("trackers");
+  const [themeMode, setThemeMode] = useState<ThemeMode>(getInitialTheme);
   const [showAdd, setShowAdd] = useState(false);
+  const [selectedGroup, setSelectedGroup] = useState<string>("ALL");
+  const [activeCounterId, setActiveCounterId] = useState<string | null>(null);
 
   // New counter form state
   const [title, setTitle] = useState("");
   const [icon, setIcon] = useState("🫖");
-  const [color, setColor] = useState(COLORS[0]);
+  const [color, setColor] = useState(COLOR_SWATCHES[3]);
   const [step, setStep] = useState(1);
   const [goal, setGoal] = useState("");
+  const [group, setGroup] = useState("");
   const [resetPeriod, setResetPeriod] = useState<ResetPeriod>("daily");
+
+  const theme = THEMES[themeMode];
+
+  useEffect(() => {
+    document.body.style.backgroundColor = theme.pageBg;
+    document.body.style.color = theme.text;
+    try {
+      window.localStorage.setItem("track-it-theme", themeMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [themeMode, theme.pageBg, theme.text]);
 
   useEffect(() => {
     return onAuthStateChanged(auth, (u) => {
@@ -76,10 +84,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user) {
-      setCounters([]);
-      return;
-    }
+    if (!user) return;
 
     const q = query(
       collection(db, "users", user.uid, "counters"),
@@ -94,12 +99,15 @@ export default function App() {
           id: docSnap.id,
           title: data.title ?? "Untitled",
           icon: data.icon ?? "✅",
-          color: data.color ?? COLORS[0],
+          color: data.color ?? COLOR_SWATCHES[3],
           step: data.step ?? 1,
           goal: data.goal ?? null,
           resetPeriod: data.resetPeriod ?? "none",
+          group: data.group ?? null,
+          order: typeof data.order === "number" ? data.order : null,
           currentCount: data.currentCount ?? 0,
           lastResetAt: data.lastResetAt ?? null,
+          createdAt: data.createdAt ?? null,
         };
 
         if (needsReset(item.resetPeriod, item.lastResetAt)) {
@@ -110,9 +118,38 @@ export default function App() {
         }
         items.push(item);
       });
+      items.sort((a, b) => {
+        const aHasOrder = typeof a.order === "number";
+        const bHasOrder = typeof b.order === "number";
+        if (aHasOrder && bHasOrder) return (a.order as number) - (b.order as number);
+        if (aHasOrder) return -1;
+        if (bHasOrder) return 1;
+        return (a.createdAt?.toMillis() ?? 0) - (b.createdAt?.toMillis() ?? 0);
+      });
       setCounters(items);
     });
   }, [user]);
+
+  const userCounters = useMemo(() => (user ? counters : []), [user, counters]);
+
+  const groups = useMemo(() => {
+    const names = new Set<string>();
+    for (const c of userCounters) {
+      if (c.group) names.add(c.group);
+    }
+    return Array.from(names).sort();
+  }, [userCounters]);
+
+  const visibleCounters = useMemo(() => {
+    if (selectedGroup === "ALL") return userCounters;
+    if (selectedGroup === "UNGROUPED") return userCounters.filter((c) => !c.group);
+    return userCounters.filter((c) => c.group === selectedGroup);
+  }, [userCounters, selectedGroup]);
+
+  const activeCounter = useMemo(
+    () => userCounters.find((c) => c.id === activeCounterId) ?? null,
+    [userCounters, activeCounterId]
+  );
 
   const handleAddCounter = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,6 +161,7 @@ export default function App() {
       color,
       step: Number(step) || 1,
       goal: goal ? Number(goal) : null,
+      group: group.trim() || null,
       resetPeriod,
       currentCount: 0,
       lastResetAt: serverTimestamp(),
@@ -132,6 +170,7 @@ export default function App() {
 
     setTitle("");
     setGoal("");
+    setGroup("");
     setShowAdd(false);
   };
 
@@ -163,8 +202,41 @@ export default function App() {
     await deleteDoc(doc(db, "users", user.uid, "counters", counter.id));
   };
 
+  const toggleTheme = () => setThemeMode((m) => (m === "dark" ? "light" : "dark"));
+
+  const inputStyle: React.CSSProperties = {
+    width: "100%",
+    padding: "10px 12px",
+    borderRadius: 10,
+    border: `1px solid ${theme.border}`,
+    background: theme.surfaceAlt,
+    color: theme.text,
+    fontSize: 15,
+    boxSizing: "border-box",
+  };
+
+  const labelStyle: React.CSSProperties = {
+    display: "flex",
+    flexDirection: "column",
+    gap: 6,
+    fontSize: 12,
+    color: theme.textMuted,
+  };
+
   if (!authReady) {
-    return <div style={{ padding: 40, fontFamily: "system-ui" }}>Loading...</div>;
+    return (
+      <div
+        style={{
+          minHeight: "100vh",
+          background: theme.pageBg,
+          color: theme.text,
+          padding: 40,
+          fontFamily: "system-ui",
+        }}
+      >
+        Loading...
+      </div>
+    );
   }
 
   if (!user) {
@@ -174,20 +246,20 @@ export default function App() {
           minHeight: "100vh",
           display: "grid",
           placeItems: "center",
-          background: "#0F172A",
-          color: "#F8FAFC",
+          background: theme.pageBg,
+          color: theme.text,
           fontFamily: "system-ui, sans-serif",
         }}
       >
         <div style={{ textAlign: "center", padding: 32 }}>
           <h1 style={{ fontSize: 36, marginBottom: 8 }}>Track It</h1>
-          <p style={{ color: "#94A3B8", marginBottom: 24 }}>
+          <p style={{ color: theme.textMuted, marginBottom: 24 }}>
             One-tap daily counters synced across Web & iOS
           </p>
           <button
             onClick={() => signInWithPopup(auth, googleProvider)}
             style={{
-              background: "#2563EB",
+              background: theme.accent,
               color: "#fff",
               border: "none",
               padding: "12px 24px",
@@ -208,281 +280,414 @@ export default function App() {
     <div
       style={{
         minHeight: "100vh",
-        background: "#0F172A",
-        color: "#F8FAFC",
+        background: theme.pageBg,
+        color: theme.text,
         fontFamily: "system-ui, sans-serif",
         padding: "24px 16px 64px",
+        transition: "background 150ms ease, color 150ms ease",
       }}
     >
-      <div style={{ maxWidth: 820, margin: "0 auto" }}>
-        <header
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginBottom: 24,
-          }}
-        >
-          <div>
-            <h1 style={{ margin: 0, fontSize: 28 }}>Track It</h1>
-            <span style={{ fontSize: 13, color: "#94A3B8" }}>{user.email}</span>
-          </div>
-          <div style={{ display: "flex", gap: 10 }}>
-            <button
-              onClick={() => setShowAdd((v) => !v)}
-              style={{
-                background: "#2563EB",
-                color: "#fff",
-                border: "none",
-                borderRadius: 10,
-                padding: "10px 16px",
-                fontWeight: 600,
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-              }}
-            >
-              <Plus size={18} /> New Tracker
-            </button>
-            <button
-              onClick={() => signOut(auth)}
-              title="Sign out"
-              style={{
-                background: "#1E293B",
-                color: "#CBD5E1",
-                border: "1px solid #334155",
-                borderRadius: 10,
-                padding: "10px 12px",
-                cursor: "pointer",
-              }}
-            >
-              <LogOut size={18} />
-            </button>
-          </div>
-        </header>
-
-        {showAdd && (
-          <form
-            onSubmit={handleAddCounter}
+      {view === "statistics" ? (
+        <StatisticsView
+          uid={user.uid}
+          counters={userCounters}
+          groups={groups}
+          theme={theme}
+          onClose={() => setView("trackers")}
+          onSelectCounter={(counter) => setActiveCounterId(counter.id)}
+        />
+      ) : (
+        <div style={{ maxWidth: 960, margin: "0 auto" }}>
+          <header
             style={{
-              background: "#1E293B",
-              borderRadius: 16,
-              padding: 20,
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 12,
               marginBottom: 24,
-              display: "grid",
-              gap: 14,
             }}
           >
-            <div style={{ display: "grid", gridTemplateColumns: "64px 1fr", gap: 10 }}>
-              <input
-                value={icon}
-                onChange={(e) => setIcon(e.target.value)}
-                placeholder="🫖"
-                style={inputStyle}
-              />
-              <input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Tracker name (e.g., Earl Grey Tea)"
-                required
-                style={inputStyle}
-              />
+            <div>
+              <h1 style={{ margin: 0, fontSize: 28 }}>Track It</h1>
+              <span style={{ fontSize: 13, color: theme.textMuted }}>{user.email}</span>
             </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-              <label style={labelStyle}>
-                Step
-                <input
-                  type="number"
-                  value={step}
-                  onChange={(e) => setStep(Number(e.target.value))}
-                  style={inputStyle}
-                />
-              </label>
-              <label style={labelStyle}>
-                Goal (optional)
-                <input
-                  type="number"
-                  value={goal}
-                  onChange={(e) => setGoal(e.target.value)}
-                  placeholder="e.g. 2"
-                  style={inputStyle}
-                />
-              </label>
-              <label style={labelStyle}>
-                Auto-Reset
-                <select
-                  value={resetPeriod}
-                  onChange={(e) => setResetPeriod(e.target.value as ResetPeriod)}
-                  style={inputStyle}
-                >
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                  <option value="monthly">Monthly</option>
-                  <option value="none">Never</option>
-                </select>
-              </label>
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div style={{ display: "flex", gap: 8 }}>
-                {COLORS.map((c) => (
-                  <button
-                    type="button"
-                    key={c}
-                    onClick={() => setColor(c)}
-                    style={{
-                      width: 28,
-                      height: 28,
-                      borderRadius: "50%",
-                      background: c,
-                      border: color === c ? "3px solid #fff" : "2px solid transparent",
-                      cursor: "pointer",
-                    }}
-                  />
-                ))}
-              </div>
+            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
               <button
-                type="submit"
+                onClick={() => setView("statistics")}
                 style={{
-                  background: "#16A34A",
+                  background: theme.surface,
+                  color: theme.text,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: 10,
+                  padding: "10px 14px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                <BarChart3 size={17} /> Statistics
+              </button>
+              <button
+                onClick={() => setShowAdd((v) => !v)}
+                style={{
+                  background: theme.accent,
                   color: "#fff",
                   border: "none",
                   borderRadius: 10,
-                  padding: "10px 20px",
+                  padding: "10px 16px",
                   fontWeight: 600,
                   cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
                 }}
               >
-                Save Tracker
+                <Plus size={18} /> New Tracker
+              </button>
+              <button
+                onClick={toggleTheme}
+                title={themeMode === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                style={{
+                  background: theme.surface,
+                  color: theme.textMuted,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: 10,
+                  padding: "10px 12px",
+                  cursor: "pointer",
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                {themeMode === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+              </button>
+              <button
+                onClick={() => signOut(auth)}
+                title="Sign out"
+                style={{
+                  background: theme.surface,
+                  color: theme.textMuted,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: 10,
+                  padding: "10px 12px",
+                  cursor: "pointer",
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <LogOut size={18} />
               </button>
             </div>
-          </form>
-        )}
+          </header>
 
-        {counters.length === 0 ? (
-          <div
-            style={{
-              textAlign: "center",
-              padding: 48,
-              background: "#1E293B",
-              borderRadius: 16,
-              color: "#94A3B8",
-            }}
-          >
-            No trackers yet. Click <strong>New Tracker</strong> to add your first button.
-          </div>
-        ) : (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
-              gap: 16,
-            }}
-          >
-            {counters.map((c) => (
+          {showAdd && (
+            <form
+              onSubmit={handleAddCounter}
+              style={{
+                background: theme.surface,
+                border: `1px solid ${theme.border}`,
+                borderRadius: 16,
+                padding: 20,
+                marginBottom: 24,
+                display: "grid",
+                gap: 14,
+                boxShadow: theme.shadow,
+              }}
+            >
+              <div style={{ display: "grid", gridTemplateColumns: "64px 1fr", gap: 10 }}>
+                <input
+                  value={icon}
+                  onChange={(e) => setIcon(e.target.value)}
+                  placeholder="🫖"
+                  style={{ ...inputStyle, textAlign: "center", fontSize: 18 }}
+                />
+                <input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Tracker name (e.g., Earl Grey Tea)"
+                  required
+                  style={inputStyle}
+                />
+              </div>
+
               <div
-                key={c.id}
-                onClick={() => handleTap(c, 1)}
                 style={{
-                  background: c.color,
-                  borderRadius: 20,
-                  padding: 20,
-                  cursor: "pointer",
-                  userSelect: "none",
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: "space-between",
-                  minHeight: 170,
-                  boxShadow: "0 10px 20px rgba(0,0,0,0.25)",
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+                  gap: 10,
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
-                  <span style={{ fontSize: 30 }}>{c.icon}</span>
-                  <div
-                    style={{ display: "flex", gap: 6 }}
-                    onClick={(e) => e.stopPropagation()}
+                <label style={labelStyle}>
+                  Step
+                  <input
+                    type="number"
+                    value={step}
+                    onChange={(e) => setStep(Number(e.target.value))}
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={labelStyle}>
+                  Goal (optional)
+                  <input
+                    type="number"
+                    value={goal}
+                    onChange={(e) => setGoal(e.target.value)}
+                    placeholder="e.g. 2"
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={labelStyle}>
+                  Group (optional)
+                  <input
+                    value={group}
+                    onChange={(e) => setGroup(e.target.value)}
+                    placeholder="e.g. FOOD"
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={labelStyle}>
+                  Auto-Reset
+                  <select
+                    value={resetPeriod}
+                    onChange={(e) => setResetPeriod(e.target.value as ResetPeriod)}
+                    style={inputStyle}
                   >
-                    <button
-                      onClick={() => handleTap(c, -1)}
-                      title="Undo / subtract"
-                      style={tileBtnStyle}
-                    >
-                      <Minus size={14} />
-                    </button>
-                    <button
-                      onClick={() => handleManualReset(c)}
-                      title="Reset to 0"
-                      style={tileBtnStyle}
-                    >
-                      <RotateCcw size={14} />
-                    </button>
-                    <button
-                      onClick={() => handleDelete(c)}
-                      title="Delete tracker"
-                      style={tileBtnStyle}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ margin: "12px 0" }}>
-                  <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 1 }}>
-                    {c.currentCount}
-                    {c.goal ? (
-                      <span style={{ fontSize: 18, fontWeight: 500, opacity: 0.8 }}>
-                        {" "}
-                        / {c.goal}
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span style={{ fontWeight: 600, fontSize: 16 }}>{c.title}</span>
-                  {c.resetPeriod !== "none" && (
-                    <span
-                      style={{
-                        fontSize: 11,
-                        textTransform: "uppercase",
-                        background: "rgba(0,0,0,0.25)",
-                        padding: "3px 8px",
-                        borderRadius: 99,
-                      }}
-                    >
-                      {c.resetPeriod}
-                    </span>
-                  )}
-                </div>
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                    <option value="yearly">Yearly</option>
+                    <option value="none">Never</option>
+                  </select>
+                </label>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 12,
+                }}
+              >
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {COLOR_SWATCHES.map((c) => (
+                    <button
+                      type="button"
+                      key={c}
+                      onClick={() => setColor(c)}
+                      style={{
+                        width: 26,
+                        height: 26,
+                        borderRadius: "50%",
+                        background: c,
+                        border:
+                          color === c
+                            ? `3px solid ${theme.text}`
+                            : "2px solid transparent",
+                        cursor: "pointer",
+                      }}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="submit"
+                  style={{
+                    background: "#16A34A",
+                    color: "#fff",
+                    border: "none",
+                    borderRadius: 10,
+                    padding: "10px 20px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Save Tracker
+                </button>
+              </div>
+            </form>
+          )}
+
+          {groups.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 18 }}>
+              {["ALL", ...groups, "UNGROUPED"].map((g) => {
+                const active = selectedGroup === g;
+                const label =
+                  g === "ALL" ? `All (${userCounters.length})` : g === "UNGROUPED" ? "Other" : g;
+                return (
+                  <button
+                    key={g}
+                    onClick={() => setSelectedGroup(g)}
+                    style={{
+                      background: active ? theme.accent : theme.surface,
+                      color: active ? "#fff" : theme.textMuted,
+                      border: `1px solid ${active ? theme.accent : theme.border}`,
+                      borderRadius: 99,
+                      padding: "6px 14px",
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {userCounters.length === 0 ? (
+            <div
+              style={{
+                textAlign: "center",
+                padding: 48,
+                background: theme.surface,
+                border: `1px solid ${theme.border}`,
+                borderRadius: 16,
+                color: theme.textMuted,
+              }}
+            >
+              No trackers yet. Click <strong>New Tracker</strong> to add your first button.
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+                gap: 16,
+              }}
+            >
+              {visibleCounters.map((c) => (
+                <div
+                  key={c.id}
+                  onClick={() => handleTap(c, 1)}
+                  style={{
+                    background: c.color,
+                    color: "#FFFFFF",
+                    borderRadius: 20,
+                    padding: 20,
+                    cursor: "pointer",
+                    userSelect: "none",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    minHeight: 170,
+                    boxShadow: "0 10px 20px rgba(0,0,0,0.20)",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "start",
+                    }}
+                  >
+                    <span style={{ fontSize: 30 }}>{c.icon}</span>
+                    <div
+                      style={{ display: "flex", gap: 6 }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        onClick={() => setActiveCounterId(c.id)}
+                        title="Open details, calendar & stats"
+                        style={tileBtnStyle}
+                      >
+                        <BarChart3 size={14} />
+                      </button>
+                      <button
+                        onClick={() => handleTap(c, -1)}
+                        title="Undo / subtract"
+                        style={tileBtnStyle}
+                      >
+                        <Minus size={14} />
+                      </button>
+                      <button
+                        onClick={() => handleManualReset(c)}
+                        title="Reset to 0"
+                        style={tileBtnStyle}
+                      >
+                        <RotateCcw size={14} />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(c)}
+                        title="Delete tracker"
+                        style={tileBtnStyle}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ margin: "12px 0" }}>
+                    <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 1 }}>
+                      {c.currentCount}
+                      {c.goal ? (
+                        <span style={{ fontSize: 18, fontWeight: 500, opacity: 0.8 }}>
+                          {" "}
+                          / {c.goal}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <span style={{ fontWeight: 600, fontSize: 16 }}>{c.title}</span>
+                    <div style={{ display: "flex", gap: 5, alignItems: "center", flexShrink: 0 }}>
+                      {c.group && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            textTransform: "uppercase",
+                            background: "rgba(0,0,0,0.25)",
+                            padding: "3px 7px",
+                            borderRadius: 99,
+                          }}
+                        >
+                          {c.group}
+                        </span>
+                      )}
+                      {c.resetPeriod !== "none" && (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            textTransform: "uppercase",
+                            background: "rgba(0,0,0,0.25)",
+                            padding: "3px 8px",
+                            borderRadius: 99,
+                          }}
+                        >
+                          {c.resetPeriod}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeCounter && (
+        <CounterDetailModal
+          uid={user.uid}
+          counter={activeCounter}
+          theme={theme}
+          onClose={() => setActiveCounterId(null)}
+        />
+      )}
     </div>
   );
 }
-
-const inputStyle: React.CSSProperties = {
-  width: "100%",
-  padding: "10px 12px",
-  borderRadius: 10,
-  border: "1px solid #334155",
-  background: "#0F172A",
-  color: "#F8FAFC",
-  fontSize: 15,
-  boxSizing: "border-box",
-};
-
-const labelStyle: React.CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: 6,
-  fontSize: 12,
-  color: "#94A3B8",
-};
 
 const tileBtnStyle: React.CSSProperties = {
   background: "rgba(0,0,0,0.25)",

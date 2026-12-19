@@ -1,0 +1,505 @@
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  increment,
+  orderBy,
+  query,
+  serverTimestamp,
+  Timestamp,
+  updateDoc,
+  where,
+} from "firebase/firestore";
+import { db } from "./firebase";
+
+export type ResetPeriod = "none" | "daily" | "weekly" | "monthly" | "yearly";
+export type ChartPeriod = "week" | "month" | "year";
+
+export interface Counter {
+  id: string;
+  title: string;
+  icon: string;
+  color: string;
+  step: number;
+  goal: number | null;
+  resetPeriod: ResetPeriod;
+  group?: string | null;
+  order?: number | null;
+  currentCount: number;
+  lastResetAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+}
+
+export interface CounterEvent {
+  id: string;
+  counterId: string;
+  delta: number;
+  timestamp: Date;
+  note?: string | null;
+}
+
+export interface CounterNote {
+  id: string;
+  counterId: string;
+  text: string;
+  date?: string | null;
+  timestamp: Date | null;
+}
+
+export interface ChartBar {
+  key: string;
+  label: string;
+  showLabel: boolean;
+  value: number;
+  tooltipLabel: string;
+}
+
+export interface ChartSeries {
+  bars: ChartBar[];
+  total: number;
+  average: number;
+  yMax: number;
+  periodLabel: string;
+}
+
+export const COLOR_SWATCHES = [
+  "#16A34A",
+  "#0D9488",
+  "#0891B2",
+  "#2563EB",
+  "#4F46E5",
+  "#7C3AED",
+  "#BE185D",
+  "#DC2626",
+  "#EA580C",
+  "#D97706",
+  "#CA8A04",
+  "#475569",
+];
+
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+const MONTH_INITIALS = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
+const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+export function toDateKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function isSameDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+export function formatSelectedDayHeading(date: Date): string {
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (isSameDay(date, today)) return "TODAY";
+  if (isSameDay(date, yesterday)) return "YESTERDAY";
+  return `${SHORT_MONTHS[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`.toUpperCase();
+}
+
+export function getActivePeriodStart(period: ResetPeriod, reference: Date): Date | null {
+  if (period === "none") return null;
+  if (period === "daily") {
+    return new Date(reference.getFullYear(), reference.getMonth(), reference.getDate());
+  }
+  if (period === "weekly") {
+    const start = new Date(reference.getFullYear(), reference.getMonth(), reference.getDate());
+    start.setDate(start.getDate() - start.getDay());
+    return start;
+  }
+  if (period === "monthly") {
+    return new Date(reference.getFullYear(), reference.getMonth(), 1);
+  }
+  if (period === "yearly") {
+    return new Date(reference.getFullYear(), 0, 1);
+  }
+  return null;
+}
+
+export function needsReset(period: ResetPeriod, lastReset?: Timestamp | null): boolean {
+  if (period === "none" || !lastReset) return false;
+  const last = lastReset.toDate();
+  const now = new Date();
+
+  if (period === "daily") {
+    return last.toDateString() !== now.toDateString();
+  }
+  if (period === "weekly") {
+    const startOfWeek = (d: Date) => {
+      const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      copy.setDate(copy.getDate() - copy.getDay());
+      return copy.getTime();
+    };
+    return startOfWeek(last) !== startOfWeek(now);
+  }
+  if (period === "monthly") {
+    return last.getFullYear() !== now.getFullYear() || last.getMonth() !== now.getMonth();
+  }
+  if (period === "yearly") {
+    return last.getFullYear() !== now.getFullYear();
+  }
+  return false;
+}
+
+export function isDateInCurrentResetPeriod(period: ResetPeriod, targetDate: Date): boolean {
+  if (period === "none") return true;
+  const now = new Date();
+  const start = getActivePeriodStart(period, now);
+  if (!start) return true;
+  const nextStart = new Date(start);
+  if (period === "daily") nextStart.setDate(nextStart.getDate() + 1);
+  else if (period === "weekly") nextStart.setDate(nextStart.getDate() + 7);
+  else if (period === "monthly") nextStart.setMonth(nextStart.getMonth() + 1);
+  else if (period === "yearly") nextStart.setFullYear(nextStart.getFullYear() + 1);
+  return targetDate >= start && targetDate < nextStart;
+}
+
+export function getPeriodBounds(
+  period: ChartPeriod,
+  anchor: Date
+): { start: Date; end: Date; label: string; cacheKey: string } {
+  if (period === "week") {
+    const start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
+    start.setDate(start.getDate() - start.getDay());
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+    const lastDay = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    const label = `${SHORT_MONTHS[start.getMonth()]} ${start.getDate()} - ${SHORT_MONTHS[lastDay.getMonth()]} ${lastDay.getDate()}, ${lastDay.getFullYear()}`;
+    return { start, end, label, cacheKey: `week:${toDateKey(start)}` };
+  }
+
+  if (period === "month") {
+    const start = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+    const end = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 1);
+    const label = `${MONTH_NAMES[start.getMonth()]}, ${start.getFullYear()}`;
+    return { start, end, label, cacheKey: `month:${start.getFullYear()}-${start.getMonth() + 1}` };
+  }
+
+  const start = new Date(anchor.getFullYear(), 0, 1);
+  const end = new Date(anchor.getFullYear() + 1, 0, 1);
+  const label = String(start.getFullYear());
+  return { start, end, label, cacheKey: `year:${start.getFullYear()}` };
+}
+
+export function shiftPeriod(period: ChartPeriod, anchor: Date, direction: -1 | 1): Date {
+  if (period === "week") {
+    return new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + direction * 7);
+  }
+  if (period === "month") {
+    return new Date(anchor.getFullYear(), anchor.getMonth() + direction, 1);
+  }
+  return new Date(anchor.getFullYear() + direction, 0, 1);
+}
+
+function niceYMax(maxVal: number): number {
+  if (maxVal <= 10) return 10;
+  if (maxVal <= 20) return 20;
+  if (maxVal <= 30) return 30;
+  if (maxVal <= 50) return 50;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(maxVal)));
+  const normalized = maxVal / magnitude;
+  const nice = normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+  return nice * magnitude;
+}
+
+export function buildChartSeries(
+  period: ChartPeriod,
+  anchor: Date,
+  events: CounterEvent[]
+): ChartSeries {
+  const { start, end, label } = getPeriodBounds(period, anchor);
+  const today = new Date();
+  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+  const bars: ChartBar[] = [];
+
+  if (period === "week") {
+    const totalsByDay = new Map<string, number>();
+    for (const evt of events) {
+      if (evt.timestamp >= start && evt.timestamp < end) {
+        const key = toDateKey(evt.timestamp);
+        totalsByDay.set(key, (totalsByDay.get(key) ?? 0) + evt.delta);
+      }
+    }
+
+    let elapsedDays = 0;
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const key = toDateKey(d);
+      const val = Math.max(0, totalsByDay.get(key) ?? 0);
+      if (d <= todayStart) elapsedDays++;
+      bars.push({
+        key,
+        label: WEEKDAYS[i],
+        showLabel: true,
+        value: val,
+        tooltipLabel: `${SHORT_MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`,
+      });
+    }
+
+    const total = bars.reduce((sum, b) => sum + b.value, 0);
+    const divisor = elapsedDays > 0 ? elapsedDays : 7;
+    const maxVal = Math.max(0, ...bars.map((b) => b.value));
+    return {
+      bars,
+      total,
+      average: total / divisor,
+      yMax: niceYMax(maxVal),
+      periodLabel: label,
+    };
+  }
+
+  if (period === "month") {
+    const totalsByDay = new Map<string, number>();
+    for (const evt of events) {
+      if (evt.timestamp >= start && evt.timestamp < end) {
+        const key = toDateKey(evt.timestamp);
+        totalsByDay.set(key, (totalsByDay.get(key) ?? 0) + evt.delta);
+      }
+    }
+
+    const daysInMonth = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+    let elapsedDays = 0;
+    for (let day = 1; day <= daysInMonth; day++) {
+      const d = new Date(start.getFullYear(), start.getMonth(), day);
+      const key = toDateKey(d);
+      const val = Math.max(0, totalsByDay.get(key) ?? 0);
+      if (d <= todayStart) elapsedDays++;
+      bars.push({
+        key,
+        label: String(day),
+        showLabel: day % 3 === 0,
+        value: val,
+        tooltipLabel: `${SHORT_MONTHS[d.getMonth()]} ${day}, ${d.getFullYear()}`,
+      });
+    }
+
+    const total = bars.reduce((sum, b) => sum + b.value, 0);
+    const divisor = elapsedDays > 0 ? elapsedDays : daysInMonth;
+    const maxVal = Math.max(0, ...bars.map((b) => b.value));
+    return {
+      bars,
+      total,
+      average: total / divisor,
+      yMax: niceYMax(maxVal),
+      periodLabel: label,
+    };
+  }
+
+  // Year view: 12 monthly bars
+  const totalsByMonth = new Array<number>(12).fill(0);
+  for (const evt of events) {
+    if (evt.timestamp >= start && evt.timestamp < end) {
+      totalsByMonth[evt.timestamp.getMonth()] += evt.delta;
+    }
+  }
+
+  const currentYear = today.getFullYear();
+  const targetYear = start.getFullYear();
+  const elapsedMonths =
+    targetYear < currentYear ? 12 : targetYear === currentYear ? today.getMonth() + 1 : 0;
+
+  for (let m = 0; m < 12; m++) {
+    const val = Math.max(0, totalsByMonth[m]);
+    bars.push({
+      key: `${targetYear}-${String(m + 1).padStart(2, "0")}`,
+      label: MONTH_INITIALS[m],
+      showLabel: true,
+      value: val,
+      tooltipLabel: `${MONTH_NAMES[m]} ${targetYear}`,
+    });
+  }
+
+  const total = bars.reduce((sum, b) => sum + b.value, 0);
+  const divisor = elapsedMonths > 0 ? elapsedMonths : 12;
+  const maxVal = Math.max(0, ...bars.map((b) => b.value));
+  return {
+    bars,
+    total,
+    average: total / divisor,
+    yMax: niceYMax(maxVal),
+    periodLabel: label,
+  };
+}
+
+export function formatStatNumber(n: number): string {
+  if (Number.isInteger(n)) return `${n}.0`;
+  return n.toFixed(2).replace(/0$/, "");
+}
+
+export async function fetchCounterEventsInRange(
+  uid: string,
+  counterId: string,
+  start: Date,
+  end: Date
+): Promise<CounterEvent[]> {
+  const q = query(
+    collection(db, "users", uid, "counters", counterId, "events"),
+    where("timestamp", ">=", Timestamp.fromDate(start)),
+    where("timestamp", "<", Timestamp.fromDate(end)),
+    orderBy("timestamp", "asc")
+  );
+  const snap = await getDocs(q);
+  const list: CounterEvent[] = [];
+  snap.forEach((docSnap) => {
+    const data = docSnap.data();
+    const ts = data.timestamp instanceof Timestamp ? data.timestamp.toDate() : null;
+    if (!ts) return;
+    list.push({
+      id: docSnap.id,
+      counterId,
+      delta: typeof data.delta === "number" ? data.delta : 1,
+      timestamp: ts,
+      note: data.note ?? null,
+    });
+  });
+  return list;
+}
+
+export async function fetchAllCounterEvents(
+  uid: string,
+  counterId: string
+): Promise<CounterEvent[]> {
+  const q = query(
+    collection(db, "users", uid, "counters", counterId, "events"),
+    orderBy("timestamp", "asc")
+  );
+  const snap = await getDocs(q);
+  const list: CounterEvent[] = [];
+  snap.forEach((docSnap) => {
+    const data = docSnap.data();
+    const ts = data.timestamp instanceof Timestamp ? data.timestamp.toDate() : null;
+    if (!ts) return;
+    list.push({
+      id: docSnap.id,
+      counterId,
+      delta: typeof data.delta === "number" ? data.delta : 1,
+      timestamp: ts,
+      note: data.note ?? null,
+    });
+  });
+  return list;
+}
+
+export async function recordCounterDayDelta(
+  uid: string,
+  counter: Counter,
+  targetDate: Date,
+  delta: number
+): Promise<CounterEvent | null> {
+  if (delta === 0) return null;
+
+  const now = new Date();
+  const eventDate = isSameDay(targetDate, now)
+    ? now
+    : new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 12, 0, 0);
+
+  const eventRef = await addDoc(
+    collection(db, "users", uid, "counters", counter.id, "events"),
+    {
+      delta,
+      timestamp: Timestamp.fromDate(eventDate),
+    }
+  );
+
+  if (isDateInCurrentResetPeriod(counter.resetPeriod, eventDate)) {
+    await updateDoc(doc(db, "users", uid, "counters", counter.id), {
+      currentCount: increment(delta),
+    });
+  }
+
+  return {
+    id: eventRef.id,
+    counterId: counter.id,
+    delta,
+    timestamp: eventDate,
+  };
+}
+
+export async function fetchCounterNotes(
+  uid: string,
+  counterId: string
+): Promise<CounterNote[]> {
+  const snap = await getDocs(collection(db, "users", uid, "counters", counterId, "notes"));
+  const notes: CounterNote[] = [];
+  snap.forEach((docSnap) => {
+    const data = docSnap.data();
+    const ts = data.timestamp instanceof Timestamp ? data.timestamp.toDate() : null;
+    notes.push({
+      id: docSnap.id,
+      counterId,
+      text: String(data.text ?? ""),
+      date: data.date ?? null,
+      timestamp: ts,
+    });
+  });
+  notes.sort((a, b) => (b.timestamp?.getTime() ?? 0) - (a.timestamp?.getTime() ?? 0));
+  return notes;
+}
+
+export async function addCounterNote(
+  uid: string,
+  counterId: string,
+  text: string,
+  date?: Date
+): Promise<CounterNote> {
+  const now = date ?? new Date();
+  const dateStr = toDateKey(now);
+  const ref = await addDoc(collection(db, "users", uid, "counters", counterId, "notes"), {
+    text: text.trim(),
+    date: dateStr,
+    timestamp: serverTimestamp(),
+  });
+  return {
+    id: ref.id,
+    counterId,
+    text: text.trim(),
+    date: dateStr,
+    timestamp: now,
+  };
+}
+
+export async function deleteCounterNote(
+  uid: string,
+  counterId: string,
+  noteId: string
+): Promise<void> {
+  await deleteDoc(doc(db, "users", uid, "counters", counterId, "notes", noteId));
+}

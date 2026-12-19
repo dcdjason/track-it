@@ -1,0 +1,469 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BarChart3, ChevronLeft, ChevronRight, Clock, Loader2, X } from "lucide-react";
+import { CapsuleBarChart } from "./CapsuleBarChart";
+import {
+  buildChartSeries,
+  fetchCounterEventsInRange,
+  getPeriodBounds,
+  shiftPeriod,
+  type ChartPeriod,
+  type Counter,
+  type CounterEvent,
+} from "./statsUtils";
+import type { ThemePalette } from "./theme";
+
+interface StatisticsViewProps {
+  uid: string;
+  counters: Counter[];
+  groups: string[];
+  theme: ThemePalette;
+  onClose: () => void;
+  onSelectCounter: (counter: Counter) => void;
+}
+
+type StatsSubTab = "charts" | "activity";
+
+export function StatisticsView({
+  uid,
+  counters,
+  groups,
+  theme,
+  onClose,
+  onSelectCounter,
+}: StatisticsViewProps) {
+  const [period, setPeriod] = useState<ChartPeriod>("month");
+  const [today] = useState<Date>(() => new Date());
+  const [anchor, setAnchor] = useState<Date>(() => new Date());
+  const [selectedGroup, setSelectedGroup] = useState<string>("ALL");
+  const [subTab, setSubTab] = useState<StatsSubTab>("charts");
+  const [loading, setLoading] = useState(false);
+  const [eventsByCounter, setEventsByCounter] = useState<Record<string, CounterEvent[]>>({});
+
+  // Cache per period cacheKey so flipping between Week/Month/Year is instant
+  const cacheRef = useRef<Map<string, Record<string, CounterEvent[]>>>(new Map());
+
+  const bounds = useMemo(() => getPeriodBounds(period, anchor), [period, anchor]);
+  const counterIdsKey = useMemo(() => counters.map((c) => c.id).join(","), [counters]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fullCacheKey = `${bounds.cacheKey}::${counterIdsKey}`;
+    const cached = cacheRef.current.get(fullCacheKey);
+    if (cached) {
+      setEventsByCounter(cached);
+      setLoading(false);
+      return;
+    }
+
+    if (counters.length === 0) {
+      setEventsByCounter({});
+      return;
+    }
+
+    setLoading(true);
+    Promise.all(
+      counters.map(async (c) => {
+        const evts = await fetchCounterEventsInRange(uid, c.id, bounds.start, bounds.end);
+        return [c.id, evts] as const;
+      })
+    )
+      .then((entries) => {
+        if (cancelled) return;
+        const map: Record<string, CounterEvent[]> = {};
+        for (const [id, evts] of entries) {
+          map[id] = evts;
+        }
+        cacheRef.current.set(fullCacheKey, map);
+        setEventsByCounter(map);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, counters, counterIdsKey, bounds]);
+
+  const visibleCounters = useMemo(() => {
+    if (selectedGroup === "ALL") return counters;
+    if (selectedGroup === "UNGROUPED") return counters.filter((c) => !c.group);
+    return counters.filter((c) => c.group === selectedGroup);
+  }, [counters, selectedGroup]);
+
+  const counterById = useMemo(() => {
+    const map = new Map<string, Counter>();
+    for (const c of counters) map.set(c.id, c);
+    return map;
+  }, [counters]);
+
+  const activityFeed = useMemo(() => {
+    const visibleIds = new Set(visibleCounters.map((c) => c.id));
+    const all: CounterEvent[] = [];
+    for (const [id, list] of Object.entries(eventsByCounter)) {
+      if (visibleIds.has(id)) {
+        all.push(...list);
+      }
+    }
+    all.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+    return all;
+  }, [eventsByCounter, visibleCounters]);
+
+  const isCurrentPeriod = useMemo(() => {
+    const nowBounds = getPeriodBounds(period, today);
+    return nowBounds.cacheKey === bounds.cacheKey;
+  }, [period, today, bounds.cacheKey]);
+
+  return (
+    <div style={{ maxWidth: 960, margin: "0 auto", paddingBottom: 72 }}>
+      {/* Header */}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: 14,
+        }}
+      >
+        <h1
+          style={{
+            margin: 0,
+            fontSize: 28,
+            fontWeight: 800,
+            letterSpacing: "0.04em",
+            color: theme.text,
+          }}
+        >
+          STATISTICS
+        </h1>
+        <button
+          onClick={onClose}
+          title="Back to Trackers"
+          style={{
+            width: 38,
+            height: 38,
+            borderRadius: "50%",
+            border: `1px solid ${theme.border}`,
+            background: theme.surface,
+            color: theme.textMuted,
+            display: "grid",
+            placeItems: "center",
+            cursor: "pointer",
+          }}
+        >
+          <X size={18} />
+        </button>
+      </div>
+
+      {/* Period navigation */}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 12,
+          marginBottom: 14,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <button
+            onClick={() => setAnchor((a) => shiftPeriod(period, a, -1))}
+            title={`Previous ${period}`}
+            style={{
+              background: theme.surface,
+              color: theme.text,
+              border: `1px solid ${theme.border}`,
+              borderRadius: 10,
+              padding: "6px 8px",
+              cursor: "pointer",
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <h2 style={{ margin: 0, fontSize: 22, fontWeight: 700, color: theme.text }}>
+            {bounds.label}
+          </h2>
+          <button
+            onClick={() => setAnchor((a) => shiftPeriod(period, a, 1))}
+            title={`Next ${period}`}
+            style={{
+              background: theme.surface,
+              color: theme.text,
+              border: `1px solid ${theme.border}`,
+              borderRadius: 10,
+              padding: "6px 8px",
+              cursor: "pointer",
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <ChevronRight size={18} />
+          </button>
+          {!isCurrentPeriod && (
+            <button
+              onClick={() => setAnchor(new Date())}
+              style={{
+                background: theme.accentSoft,
+                color: theme.accent,
+                border: "none",
+                borderRadius: 8,
+                padding: "5px 10px",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              Today
+            </button>
+          )}
+        </div>
+
+        {/* Sub-view switch (Charts vs Activity) */}
+        <div
+          style={{
+            display: "inline-flex",
+            background: theme.surface,
+            border: `1px solid ${theme.border}`,
+            borderRadius: 12,
+            padding: 3,
+            gap: 4,
+          }}
+        >
+          <button
+            onClick={() => setSubTab("charts")}
+            style={{
+              background: subTab === "charts" ? theme.pillActiveBg : "transparent",
+              color: subTab === "charts" ? theme.pillActiveText : theme.textMuted,
+              border: "none",
+              borderRadius: 9,
+              padding: "6px 12px",
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <BarChart3 size={15} /> Charts
+          </button>
+          <button
+            onClick={() => setSubTab("activity")}
+            style={{
+              background: subTab === "activity" ? theme.pillActiveBg : "transparent",
+              color: subTab === "activity" ? theme.pillActiveText : theme.textMuted,
+              border: "none",
+              borderRadius: 9,
+              padding: "6px 12px",
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <Clock size={15} /> Activity
+          </button>
+        </div>
+      </div>
+
+      {/* WEEK / MONTH / YEAR segmented toggle */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(3, 1fr)",
+          gap: 10,
+          marginBottom: 16,
+        }}
+      >
+        {(["week", "month", "year"] as ChartPeriod[]).map((p) => {
+          const active = period === p;
+          return (
+            <button
+              key={p}
+              onClick={() => setPeriod(p)}
+              style={{
+                background: active ? theme.pillActiveBg : theme.pillBg,
+                color: active ? theme.pillActiveText : theme.textMuted,
+                border: `1px solid ${active ? theme.pillActiveBg : theme.border}`,
+                borderRadius: 10,
+                padding: "9px 12px",
+                fontSize: 13,
+                fontWeight: 700,
+                letterSpacing: "0.06em",
+                textTransform: "uppercase",
+                cursor: "pointer",
+              }}
+            >
+              {p}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Group filter pills */}
+      {groups.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 18 }}>
+          {["ALL", ...groups, "UNGROUPED"].map((g) => {
+            const active = selectedGroup === g;
+            const label = g === "ALL" ? `All (${counters.length})` : g === "UNGROUPED" ? "Other" : g;
+            return (
+              <button
+                key={g}
+                onClick={() => setSelectedGroup(g)}
+                style={{
+                  background: active ? theme.accent : theme.surface,
+                  color: active ? "#FFFFFF" : theme.textMuted,
+                  border: `1px solid ${active ? theme.accent : theme.border}`,
+                  borderRadius: 99,
+                  padding: "6px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {loading ? (
+        <div
+          style={{
+            padding: 48,
+            textAlign: "center",
+            color: theme.textMuted,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 10,
+          }}
+        >
+          <Loader2 size={24} style={{ animation: "spin 1s linear infinite" }} />
+          <span>Loading {bounds.label} data...</span>
+        </div>
+      ) : subTab === "charts" ? (
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))",
+            gap: 18,
+          }}
+        >
+          {visibleCounters.map((counter) => {
+            const series = buildChartSeries(period, anchor, eventsByCounter[counter.id] ?? []);
+            return (
+              <CapsuleBarChart
+                key={counter.id}
+                title={counter.title}
+                icon={counter.icon}
+                group={counter.group}
+                color={counter.color}
+                period={period}
+                series={series}
+                onClick={() => onSelectCounter(counter)}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        <div
+          style={{
+            background: theme.surface,
+            border: `1px solid ${theme.border}`,
+            borderRadius: 18,
+            overflow: "hidden",
+          }}
+        >
+          {activityFeed.length === 0 ? (
+            <div style={{ padding: 40, textAlign: "center", color: theme.textMuted }}>
+              No logged activity in {bounds.label}.
+            </div>
+          ) : (
+            <div style={{ display: "grid" }}>
+              {activityFeed.slice(0, 200).map((evt, idx) => {
+                const counter = counterById.get(evt.counterId);
+                if (!counter) return null;
+                return (
+                  <div
+                    key={`${evt.counterId}-${evt.id}`}
+                    onClick={() => onSelectCounter(counter)}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 12,
+                      padding: "12px 16px",
+                      borderTop: idx > 0 ? `1px solid ${theme.border}` : "none",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                      <span
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 10,
+                          background: counter.color,
+                          display: "grid",
+                          placeItems: "center",
+                          fontSize: 17,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {counter.icon}
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 14, color: theme.text }}>
+                          {counter.title}
+                        </div>
+                        <div style={{ fontSize: 12, color: theme.textMuted }}>
+                          {evt.timestamp.toLocaleString(undefined, {
+                            month: "short",
+                            day: "numeric",
+                            year: "numeric",
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        fontSize: 14,
+                        color: evt.delta >= 0 ? "#16A34A" : "#DC2626",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {evt.delta > 0 ? `+${evt.delta}` : evt.delta}
+                    </span>
+                  </div>
+                );
+              })}
+              {activityFeed.length > 200 && (
+                <div
+                  style={{
+                    padding: 12,
+                    textAlign: "center",
+                    fontSize: 12,
+                    color: theme.textMuted,
+                    borderTop: `1px solid ${theme.border}`,
+                  }}
+                >
+                  Showing latest 200 of {activityFeed.length.toLocaleString()} events in {bounds.label}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

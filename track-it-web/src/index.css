@@ -7,3 +7,12 @@ body {
   background-color: #0F172A;
   color: #F8FAFC;
 }
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
