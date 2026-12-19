@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   increment,
+  limit,
   orderBy,
   query,
   serverTimestamp,
@@ -32,6 +33,7 @@ export interface Counter {
   order?: number | null;
   currentCount: number;
   lastResetAt?: Timestamp | null;
+  lastEventAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
 
@@ -367,6 +369,55 @@ export function formatStatNumber(n: number): string {
   return n.toFixed(2).replace(/0$/, "");
 }
 
+export function formatTimeSince(lastEvent: Date | null | undefined, now: Date): string {
+  if (!lastEvent) return "No entries yet";
+  const diffMs = Math.max(0, now.getTime() - lastEvent.getTime());
+  const totalMins = Math.floor(diffMs / 60_000);
+
+  if (totalMins < 1) return "Just now";
+  if (totalMins < 60) {
+    return `${totalMins} ${totalMins === 1 ? "min" : "mins"} ago`;
+  }
+  if (totalMins < 1440) {
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    const hrLabel = `${hrs} ${hrs === 1 ? "hr" : "hrs"}`;
+    if (mins === 0) return `${hrLabel} ago`;
+    const minLabel = `${mins} ${mins === 1 ? "min" : "mins"}`;
+    return `${hrLabel}, ${minLabel} ago`;
+  }
+  const days = Math.floor(totalMins / 1440);
+  return `${days} ${days === 1 ? "day" : "days"} ago`;
+}
+
+export async function syncLatestEventTimestamp(
+  uid: string,
+  counterId: string
+): Promise<Date | null> {
+  const q = query(
+    collection(db, "users", uid, "counters", counterId, "events"),
+    orderBy("timestamp", "desc"),
+    limit(15)
+  );
+  const snap = await getDocs(q);
+  let latestPositive: Date | null = null;
+  snap.forEach((docSnap) => {
+    if (latestPositive) return;
+    const data = docSnap.data();
+    const delta = typeof data.delta === "number" ? data.delta : 1;
+    const ts = data.timestamp instanceof Timestamp ? data.timestamp.toDate() : null;
+    if (ts && delta > 0) {
+      latestPositive = ts;
+    }
+  });
+
+  await updateDoc(doc(db, "users", uid, "counters", counterId), {
+    lastEventAt: latestPositive ? Timestamp.fromDate(latestPositive) : null,
+  });
+
+  return latestPositive;
+}
+
 export async function fetchCounterEventsInRange(
   uid: string,
   counterId: string,
@@ -442,10 +493,18 @@ export async function recordCounterDayDelta(
     }
   );
 
+  const updates: Record<string, unknown> = {};
   if (isDateInCurrentResetPeriod(counter.resetPeriod, eventDate)) {
-    await updateDoc(doc(db, "users", uid, "counters", counter.id), {
-      currentCount: increment(delta),
-    });
+    updates.currentCount = increment(delta);
+  }
+  if (delta > 0) {
+    const existingMs = counter.lastEventAt?.toMillis() ?? 0;
+    if (eventDate.getTime() >= existingMs) {
+      updates.lastEventAt = Timestamp.fromDate(eventDate);
+    }
+  }
+  if (Object.keys(updates).length > 0) {
+    await updateDoc(doc(db, "users", uid, "counters", counter.id), updates);
   }
 
   return {

@@ -5,6 +5,7 @@ import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   Hash,
   Loader2,
@@ -145,6 +146,26 @@ export function CounterDetailModal({
 
   const selectedDateKey = toDateKey(selectedDate);
   const selectedDayCount = Math.max(0, totalsByDay.get(selectedDateKey) ?? 0);
+
+  const selectedDayEvents = useMemo(() => {
+    return events
+      .filter((evt) => toDateKey(evt.timestamp) === selectedDateKey)
+      .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+  }, [events, selectedDateKey]);
+
+  const selectedDayLatestTime = useMemo(() => {
+    const positives = selectedDayEvents.filter((e) => e.delta > 0);
+    const list = positives.length > 0 ? positives : selectedDayEvents;
+    if (list.length === 0) return null;
+    const latest = list[list.length - 1];
+    return {
+      count: list.length,
+      timeStr: latest.timestamp.toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      }),
+    };
+  }, [selectedDayEvents]);
 
   const handleAdjustDay = async (delta: number) => {
     if (savingDay || delta === 0) return;
@@ -348,10 +369,15 @@ export function CounterDetailModal({
               fontSize: 12,
               fontWeight: 700,
               letterSpacing: "0.08em",
-              opacity: 0.9,
+              opacity: 0.92,
             }}
           >
             {formatSelectedDayHeading(selectedDate)}
+            {selectedDayLatestTime
+              ? ` · ${
+                  selectedDayLatestTime.count > 1 ? "LAST AT " : ""
+                }${selectedDayLatestTime.timeStr}`
+              : ""}
           </div>
 
           {/* Count + flanking backfill buttons */}
@@ -653,6 +679,86 @@ export function CounterDetailModal({
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Selected Day Entry Times */}
+              <div
+                style={{
+                  marginTop: 16,
+                  paddingTop: 14,
+                  borderTop: `1px solid ${theme.border}`,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: theme.textMuted,
+                    marginBottom: 8,
+                  }}
+                >
+                  <Clock size={13} />
+                  <span>
+                    {selectedDate.toLocaleDateString(undefined, {
+                      weekday: "short",
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    })}
+                  </span>
+                </div>
+
+                {selectedDayEvents.length === 0 ? (
+                  <div style={{ fontSize: 13, color: theme.textSubtle }}>
+                    No entries logged on this day.
+                  </div>
+                ) : (
+                  <div style={{ display: "grid", gap: 6 }}>
+                    {selectedDayEvents.map((evt) => (
+                      <div
+                        key={evt.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 8,
+                          background: theme.surfaceAlt,
+                          border: `1px solid ${theme.border}`,
+                          borderRadius: 10,
+                          padding: "7px 10px",
+                          fontSize: 13,
+                        }}
+                      >
+                        <span style={{ color: theme.text, fontWeight: 500 }}>
+                          {evt.timestamp.toLocaleDateString(undefined, {
+                            month: "short",
+                            day: "numeric",
+                            year: "numeric",
+                          })}{" "}
+                          <span style={{ color: theme.textMuted }}>at</span>{" "}
+                          <strong>
+                            {evt.timestamp.toLocaleTimeString([], {
+                              hour: "numeric",
+                              minute: "2-digit",
+                            })}
+                          </strong>
+                        </span>
+                        <span
+                          style={{
+                            fontWeight: 700,
+                            fontSize: 12,
+                            color: evt.delta >= 0 ? "#16A34A" : "#DC2626",
+                          }}
+                        >
+                          {evt.delta > 0 ? `+${evt.delta}` : evt.delta}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           ) : tab === "stats" ? (

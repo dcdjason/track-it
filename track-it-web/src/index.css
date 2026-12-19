@@ -94,6 +94,16 @@ body {
   flex-wrap: wrap;
 }
 
+.tracker-card-last-added {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (max-width: 600px) {
   .app-shell {
     padding: 16px 12px 56px;
@@ -144,5 +154,10 @@ body {
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .tracker-card-last-added {
+    margin-top: 4px;
+    font-size: 10px;
   }
 }

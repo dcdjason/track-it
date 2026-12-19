@@ -43,12 +43,14 @@ import {
   COLOR_SWATCHES,
   deleteCounterWithSubcollections,
   fetchCounterEventsInRange,
+  formatTimeSince,
   isSameDay,
   loadAndSyncUserProfile,
   needsReset,
   recordCounterDayDelta,
   saveUserThemePreference,
   STARTER_TEMPLATES,
+  syncLatestEventTimestamp,
   toDateKey,
   type Counter,
   type ResetPeriod,
@@ -89,11 +91,13 @@ function formatShortDayBadge(date: Date): string {
 
 export default function App() {
   const [today] = useState<Date>(() => new Date());
+  const [now, setNow] = useState<Date>(() => new Date());
   const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
   const [dayCounts, setDayCounts] = useState<Record<string, number>>({});
   const [loadedDayKey, setLoadedDayKey] = useState<string | null>(null);
   const [dayRefreshTick, setDayRefreshTick] = useState(0);
   const dayCacheRef = useRef<Map<string, Record<string, number>>>(new Map());
+  const syncedLastEventRef = useRef<Set<string>>(new Set());
   const dateInputRef = useRef<HTMLInputElement | null>(null);
 
   const [user, setUser] = useState<User | null>(null);
@@ -129,6 +133,11 @@ export default function App() {
       // ignore storage errors
     }
   }, [themeMode, theme.pageBg, theme.text]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     getRedirectResult(auth).catch((err) => {
@@ -187,8 +196,14 @@ export default function App() {
             order: typeof data.order === "number" ? data.order : null,
             currentCount: data.currentCount ?? 0,
             lastResetAt: data.lastResetAt ?? null,
+            lastEventAt: data.lastEventAt ?? null,
             createdAt: data.createdAt ?? null,
           };
+
+          if (data.lastEventAt === undefined && !syncedLastEventRef.current.has(item.id)) {
+            syncedLastEventRef.current.add(item.id);
+            void syncLatestEventTimestamp(user.uid, item.id);
+          }
 
           if (needsReset(item.resetPeriod, item.lastResetAt)) {
             updateDoc(doc(db, "users", user.uid, "counters", item.id), {
@@ -318,6 +333,7 @@ export default function App() {
       resetPeriod,
       currentCount: 0,
       lastResetAt: serverTimestamp(),
+      lastEventAt: null,
       createdAt: serverTimestamp(),
     });
 
@@ -353,12 +369,14 @@ export default function App() {
 
     await updateDoc(counterRef, {
       currentCount: increment(delta),
+      ...(delta > 0 ? { lastEventAt: serverTimestamp() } : {}),
     });
 
     await addDoc(collection(db, "users", user.uid, "counters", counter.id, "events"), {
       delta,
       timestamp: serverTimestamp(),
     });
+    setNow(new Date());
   };
 
   const handleManualReset = async (counter: Counter) => {
@@ -422,6 +440,7 @@ export default function App() {
         resetPeriod: tpl.resetPeriod,
         currentCount: 0,
         lastResetAt: serverTimestamp(),
+        lastEventAt: null,
         createdAt: serverTimestamp(),
       });
     } finally {
@@ -1198,6 +1217,9 @@ export default function App() {
                         )
                       )}
                     </div>
+                  </div>
+                  <div className="tracker-card-last-added">
+                    {formatTimeSince(c.lastEventAt?.toDate(), now)}
                   </div>
                 </div>
               ))}
