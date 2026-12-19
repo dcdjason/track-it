@@ -1,0 +1,27 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAllowedUser() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'dcdjason@gmail.com'
+          // Add invited users' lowercase Google email addresses below, separated by commas:
+          // 'friend@gmail.com',
+        ];
+    }
+
+    match /users/{userId} {
+      allow read, write: if isAllowedUser() && request.auth.uid == userId;
+
+      match /{document=**} {
+        allow read, write: if isAllowedUser() && request.auth.uid == userId;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

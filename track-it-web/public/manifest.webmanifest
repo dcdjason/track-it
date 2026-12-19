@@ -1,0 +1,17 @@
+{
+  "name": "Track It",
+  "short_name": "Track It",
+  "description": "One-tap habit and daily counters with calendar & statistics",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F172A",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

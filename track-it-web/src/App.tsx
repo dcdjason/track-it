@@ -3,7 +3,6 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User } from "firebas
 import {
   addDoc,
   collection,
-  deleteDoc,
   doc,
   increment,
   onSnapshot,
@@ -14,6 +13,7 @@ import {
 } from "firebase/firestore";
 import {
   BarChart3,
+  Lock,
   LogOut,
   Minus,
   Moon,
@@ -27,9 +27,14 @@ import { auth, db, googleProvider } from "./firebase";
 import { StatisticsView } from "./StatisticsView";
 import {
   COLOR_SWATCHES,
+  deleteCounterWithSubcollections,
+  loadAndSyncUserProfile,
   needsReset,
+  saveUserThemePreference,
+  STARTER_TEMPLATES,
   type Counter,
   type ResetPeriod,
+  type StarterTemplate,
 } from "./statsUtils";
 import { THEMES, type ThemeMode } from "./theme";
 
@@ -48,12 +53,15 @@ function getInitialTheme(): ThemeMode {
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [deniedUid, setDeniedUid] = useState<string | null>(null);
   const [counters, setCounters] = useState<Counter[]>([]);
   const [view, setView] = useState<AppView>("trackers");
   const [themeMode, setThemeMode] = useState<ThemeMode>(getInitialTheme);
   const [showAdd, setShowAdd] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<string>("ALL");
   const [activeCounterId, setActiveCounterId] = useState<string | null>(null);
+  const [addingStarter, setAddingStarter] = useState<string | null>(null);
 
   // New counter form state
   const [title, setTitle] = useState("");
@@ -85,52 +93,89 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
+
+    loadAndSyncUserProfile(user.uid, {
+      email: user.email,
+      displayName: user.displayName,
+    })
+      .then((prefs) => {
+        if (cancelled) return;
+        setDeniedUid(null);
+        if (prefs.theme) {
+          setThemeMode(prefs.theme);
+        }
+      })
+      .catch((err: { code?: string }) => {
+        if (cancelled) return;
+        if (err?.code === "permission-denied") {
+          setDeniedUid(user.uid);
+        }
+      });
 
     const q = query(
       collection(db, "users", user.uid, "counters"),
       orderBy("createdAt", "asc")
     );
 
-    return onSnapshot(q, (snapshot) => {
-      const items: Counter[] = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        const item: Counter = {
-          id: docSnap.id,
-          title: data.title ?? "Untitled",
-          icon: data.icon ?? "✅",
-          color: data.color ?? COLOR_SWATCHES[3],
-          step: data.step ?? 1,
-          goal: data.goal ?? null,
-          resetPeriod: data.resetPeriod ?? "none",
-          group: data.group ?? null,
-          order: typeof data.order === "number" ? data.order : null,
-          currentCount: data.currentCount ?? 0,
-          lastResetAt: data.lastResetAt ?? null,
-          createdAt: data.createdAt ?? null,
-        };
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        setDeniedUid(null);
+        const items: Counter[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          const item: Counter = {
+            id: docSnap.id,
+            title: data.title ?? "Untitled",
+            icon: data.icon ?? "✅",
+            color: data.color ?? COLOR_SWATCHES[3],
+            step: data.step ?? 1,
+            goal: data.goal ?? null,
+            resetPeriod: data.resetPeriod ?? "none",
+            group: data.group ?? null,
+            order: typeof data.order === "number" ? data.order : null,
+            currentCount: data.currentCount ?? 0,
+            lastResetAt: data.lastResetAt ?? null,
+            createdAt: data.createdAt ?? null,
+          };
 
-        if (needsReset(item.resetPeriod, item.lastResetAt)) {
-          updateDoc(doc(db, "users", user.uid, "counters", item.id), {
-            currentCount: 0,
-            lastResetAt: serverTimestamp(),
-          });
+          if (needsReset(item.resetPeriod, item.lastResetAt)) {
+            updateDoc(doc(db, "users", user.uid, "counters", item.id), {
+              currentCount: 0,
+              lastResetAt: serverTimestamp(),
+            });
+          }
+          items.push(item);
+        });
+        items.sort((a, b) => {
+          const aHasOrder = typeof a.order === "number";
+          const bHasOrder = typeof b.order === "number";
+          if (aHasOrder && bHasOrder) return (a.order as number) - (b.order as number);
+          if (aHasOrder) return -1;
+          if (bHasOrder) return 1;
+          return (a.createdAt?.toMillis() ?? 0) - (b.createdAt?.toMillis() ?? 0);
+        });
+        setCounters(items);
+      },
+      (err) => {
+        if (err.code === "permission-denied") {
+          setDeniedUid(user.uid);
         }
-        items.push(item);
-      });
-      items.sort((a, b) => {
-        const aHasOrder = typeof a.order === "number";
-        const bHasOrder = typeof b.order === "number";
-        if (aHasOrder && bHasOrder) return (a.order as number) - (b.order as number);
-        if (aHasOrder) return -1;
-        if (bHasOrder) return 1;
-        return (a.createdAt?.toMillis() ?? 0) - (b.createdAt?.toMillis() ?? 0);
-      });
-      setCounters(items);
-    });
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [user]);
 
-  const userCounters = useMemo(() => (user ? counters : []), [user, counters]);
+  const accessDenied = Boolean(user && deniedUid === user.uid);
+  const userCounters = useMemo(
+    () => (user && !accessDenied ? counters : []),
+    [user, accessDenied, counters]
+  );
 
   const groups = useMemo(() => {
     const names = new Set<string>();
@@ -198,11 +243,55 @@ export default function App() {
   };
 
   const handleDelete = async (counter: Counter) => {
-    if (!user || !window.confirm(`Delete "${counter.title}"?`)) return;
-    await deleteDoc(doc(db, "users", user.uid, "counters", counter.id));
+    if (
+      !user ||
+      !window.confirm(`Delete "${counter.title}" and all of its logged history?`)
+    ) {
+      return;
+    }
+    await deleteCounterWithSubcollections(user.uid, counter.id);
   };
 
-  const toggleTheme = () => setThemeMode((m) => (m === "dark" ? "light" : "dark"));
+  const handleAddStarter = async (tpl: StarterTemplate) => {
+    if (!user || addingStarter) return;
+    setAddingStarter(tpl.title);
+    try {
+      await addDoc(collection(db, "users", user.uid, "counters"), {
+        title: tpl.title,
+        icon: tpl.icon,
+        color: tpl.color,
+        step: tpl.step,
+        goal: tpl.goal,
+        group: tpl.group,
+        resetPeriod: tpl.resetPeriod,
+        currentCount: 0,
+        lastResetAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+      });
+    } finally {
+      setAddingStarter(null);
+    }
+  };
+
+  const handleSignIn = async () => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes("popup-closed-by-user")) {
+        setAuthError(msg);
+      }
+    }
+  };
+
+  const toggleTheme = () => {
+    const next: ThemeMode = themeMode === "dark" ? "light" : "dark";
+    setThemeMode(next);
+    if (user && !accessDenied) {
+      void saveUserThemePreference(user.uid, next);
+    }
+  };
 
   const inputStyle: React.CSSProperties = {
     width: "100%",
@@ -257,7 +346,7 @@ export default function App() {
             One-tap daily counters synced across Web & iOS
           </p>
           <button
-            onClick={() => signInWithPopup(auth, googleProvider)}
+            onClick={handleSignIn}
             style={{
               background: theme.accent,
               color: "#fff",
@@ -270,6 +359,73 @@ export default function App() {
             }}
           >
             Sign in with Google
+          </button>
+          {authError && (
+            <p style={{ color: "#EF4444", fontSize: 13, marginTop: 14, maxWidth: 340 }}>
+              {authError}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (accessDenied) {
+    return (
+      <div
+        style={{
+          minHeight: "100vh",
+          display: "grid",
+          placeItems: "center",
+          background: theme.pageBg,
+          color: theme.text,
+          fontFamily: "system-ui, sans-serif",
+          padding: 20,
+        }}
+      >
+        <div
+          style={{
+            maxWidth: 420,
+            textAlign: "center",
+            background: theme.surface,
+            border: `1px solid ${theme.border}`,
+            borderRadius: 20,
+            padding: 32,
+            boxShadow: theme.shadow,
+          }}
+        >
+          <div
+            style={{
+              width: 52,
+              height: 52,
+              borderRadius: "50%",
+              background: theme.accentSoft,
+              color: theme.accent,
+              display: "grid",
+              placeItems: "center",
+              margin: "0 auto 14px",
+            }}
+          >
+            <Lock size={24} />
+          </div>
+          <h2 style={{ margin: "0 0 8px", fontSize: 22 }}>Invite-Only Access</h2>
+          <p style={{ color: theme.textMuted, fontSize: 14, lineHeight: 1.5, margin: "0 0 20px" }}>
+            <strong>{user.email}</strong> isn&apos;t on the approved list yet. Ask Jason to add your
+            email, or sign in with an invited Google account.
+          </p>
+          <button
+            onClick={() => signOut(auth)}
+            style={{
+              background: theme.accent,
+              color: "#FFFFFF",
+              border: "none",
+              borderRadius: 10,
+              padding: "10px 20px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Sign Out / Switch Account
           </button>
         </div>
       </div>
@@ -310,7 +466,9 @@ export default function App() {
           >
             <div>
               <h1 style={{ margin: 0, fontSize: 28 }}>Track It</h1>
-              <span style={{ fontSize: 13, color: theme.textMuted }}>{user.email}</span>
+              <span style={{ fontSize: 13, color: theme.textMuted }}>
+                {user.displayName ? `${user.displayName} • ${user.email}` : user.email}
+              </span>
             </div>
             <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
               <button
@@ -542,14 +700,52 @@ export default function App() {
             <div
               style={{
                 textAlign: "center",
-                padding: 48,
+                padding: 36,
                 background: theme.surface,
                 border: `1px solid ${theme.border}`,
-                borderRadius: 16,
+                borderRadius: 18,
                 color: theme.textMuted,
               }}
             >
-              No trackers yet. Click <strong>New Tracker</strong> to add your first button.
+              <h3 style={{ margin: "0 0 8px", color: theme.text, fontSize: 18 }}>
+                Welcome to Track It!
+              </h3>
+              <p style={{ margin: "0 0 20px", fontSize: 14 }}>
+                Click <strong>New Tracker</strong> above to create your own, or add a quick starter
+                below:
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  gap: 10,
+                }}
+              >
+                {STARTER_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.title}
+                    disabled={addingStarter !== null}
+                    onClick={() => handleAddStarter(tpl)}
+                    style={{
+                      background: tpl.color,
+                      color: "#FFFFFF",
+                      border: "none",
+                      borderRadius: 12,
+                      padding: "10px 16px",
+                      fontWeight: 600,
+                      fontSize: 14,
+                      cursor: addingStarter ? "wait" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <span>{tpl.icon}</span>
+                    <span>+ {tpl.title}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             <div

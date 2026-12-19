@@ -3,14 +3,17 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   increment,
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from "firebase/firestore";
 import { db } from "./firebase";
 
@@ -503,3 +506,111 @@ export async function deleteCounterNote(
 ): Promise<void> {
   await deleteDoc(doc(db, "users", uid, "counters", counterId, "notes", noteId));
 }
+
+export async function deleteCounterWithSubcollections(
+  uid: string,
+  counterId: string
+): Promise<void> {
+  const [eventsSnap, notesSnap] = await Promise.all([
+    getDocs(collection(db, "users", uid, "counters", counterId, "events")),
+    getDocs(collection(db, "users", uid, "counters", counterId, "notes")),
+  ]);
+
+  const refsToDelete = [
+    ...eventsSnap.docs.map((d) => d.ref),
+    ...notesSnap.docs.map((d) => d.ref),
+    doc(db, "users", uid, "counters", counterId),
+  ];
+
+  const BATCH_SIZE = 400;
+  for (let i = 0; i < refsToDelete.length; i += BATCH_SIZE) {
+    const batch = writeBatch(db);
+    for (const ref of refsToDelete.slice(i, i + BATCH_SIZE)) {
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+}
+
+export interface UserProfilePrefs {
+  theme?: "light" | "dark";
+}
+
+export async function loadAndSyncUserProfile(
+  uid: string,
+  info: { email: string | null; displayName: string | null }
+): Promise<UserProfilePrefs> {
+  const userRef = doc(db, "users", uid);
+  const snap = await getDoc(userRef);
+  const existing = snap.exists() ? (snap.data() as UserProfilePrefs) : {};
+
+  await setDoc(
+    userRef,
+    {
+      email: info.email,
+      displayName: info.displayName,
+      lastSeenAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return {
+    theme: existing.theme === "light" || existing.theme === "dark" ? existing.theme : undefined,
+  };
+}
+
+export async function saveUserThemePreference(
+  uid: string,
+  theme: "light" | "dark"
+): Promise<void> {
+  await setDoc(doc(db, "users", uid), { theme }, { merge: true });
+}
+
+export interface StarterTemplate {
+  title: string;
+  icon: string;
+  color: string;
+  step: number;
+  goal: number | null;
+  group: string | null;
+  resetPeriod: ResetPeriod;
+}
+
+export const STARTER_TEMPLATES: StarterTemplate[] = [
+  {
+    title: "Water",
+    icon: "💧",
+    color: "#0891B2",
+    step: 1,
+    goal: 8,
+    group: "HEALTH",
+    resetPeriod: "daily",
+  },
+  {
+    title: "Fruits & Veggies",
+    icon: "🥗",
+    color: "#16A34A",
+    step: 1,
+    goal: 5,
+    group: "HEALTH",
+    resetPeriod: "daily",
+  },
+  {
+    title: "Workouts",
+    icon: "🏋️",
+    color: "#2563EB",
+    step: 1,
+    goal: 12,
+    group: "HEALTH",
+    resetPeriod: "monthly",
+  },
+  {
+    title: "Reading",
+    icon: "📚",
+    color: "#7C3AED",
+    step: 1,
+    goal: null,
+    group: null,
+    resetPeriod: "weekly",
+  },
+];
