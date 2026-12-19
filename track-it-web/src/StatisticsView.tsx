@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BarChart3, ChevronLeft, ChevronRight, Clock, Loader2, X } from "lucide-react";
 import { CapsuleBarChart } from "./CapsuleBarChart";
 import {
   buildChartSeries,
-  fetchCounterEventsInRange,
+  fetchAllCounterEvents,
   getPeriodBounds,
   shiftPeriod,
   type ChartPeriod,
@@ -23,6 +23,13 @@ interface StatisticsViewProps {
 
 type StatsSubTab = "charts" | "activity";
 
+const PERIOD_OPTIONS: Array<{ id: ChartPeriod; label: string }> = [
+  { id: "week", label: "Week" },
+  { id: "month", label: "Month" },
+  { id: "year", label: "Year" },
+  { id: "all", label: "All Years" },
+];
+
 export function StatisticsView({
   uid,
   counters,
@@ -36,34 +43,23 @@ export function StatisticsView({
   const [anchor, setAnchor] = useState<Date>(() => new Date());
   const [selectedGroup, setSelectedGroup] = useState<string>("ALL");
   const [subTab, setSubTab] = useState<StatsSubTab>("charts");
-  const [loading, setLoading] = useState(false);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [eventsByCounter, setEventsByCounter] = useState<Record<string, CounterEvent[]>>({});
-
-  // Cache per period cacheKey so flipping between Week/Month/Year is instant
-  const cacheRef = useRef<Map<string, Record<string, CounterEvent[]>>>(new Map());
 
   const bounds = useMemo(() => getPeriodBounds(period, anchor), [period, anchor]);
   const counterIdsKey = useMemo(() => counters.map((c) => c.id).join(","), [counters]);
+  const fetchKey = `${uid}::${counterIdsKey}`;
+  const loading = counters.length > 0 && loadedKey !== fetchKey;
 
+  // Fetch full event history once for the Statistics session so Week/Month/Year/All Years
+  // and Previous Month / Year-Ago comparisons switch instantaneously with zero extra reads.
   useEffect(() => {
+    if (counters.length === 0) return;
+
     let cancelled = false;
-    const fullCacheKey = `${bounds.cacheKey}::${counterIdsKey}`;
-    const cached = cacheRef.current.get(fullCacheKey);
-    if (cached) {
-      setEventsByCounter(cached);
-      setLoading(false);
-      return;
-    }
-
-    if (counters.length === 0) {
-      setEventsByCounter({});
-      return;
-    }
-
-    setLoading(true);
     Promise.all(
       counters.map(async (c) => {
-        const evts = await fetchCounterEventsInRange(uid, c.id, bounds.start, bounds.end);
+        const evts = await fetchAllCounterEvents(uid, c.id);
         return [c.id, evts] as const;
       })
     )
@@ -73,17 +69,17 @@ export function StatisticsView({
         for (const [id, evts] of entries) {
           map[id] = evts;
         }
-        cacheRef.current.set(fullCacheKey, map);
         setEventsByCounter(map);
+        setLoadedKey(fetchKey);
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+      .catch(() => {
+        if (!cancelled) setLoadedKey(fetchKey);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [uid, counters, counterIdsKey, bounds]);
+  }, [uid, counters, fetchKey]);
 
   const visibleCounters = useMemo(() => {
     if (selectedGroup === "ALL") return counters;
@@ -97,22 +93,44 @@ export function StatisticsView({
     return map;
   }, [counters]);
 
+  const allYearsRange = useMemo(() => {
+    let startYear = today.getFullYear();
+    let endYear = today.getFullYear();
+    for (const list of Object.values(eventsByCounter)) {
+      for (const evt of list) {
+        const y = evt.timestamp.getFullYear();
+        if (y < startYear) startYear = y;
+        if (y > endYear) endYear = y;
+      }
+    }
+    return { startYear, endYear };
+  }, [eventsByCounter, today]);
+
   const activityFeed = useMemo(() => {
     const visibleIds = new Set(visibleCounters.map((c) => c.id));
     const all: CounterEvent[] = [];
     for (const [id, list] of Object.entries(eventsByCounter)) {
-      if (visibleIds.has(id)) {
-        all.push(...list);
+      if (!visibleIds.has(id)) continue;
+      for (const evt of list) {
+        if (period === "all" || (evt.timestamp >= bounds.start && evt.timestamp < bounds.end)) {
+          all.push(evt);
+        }
       }
     }
     all.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
     return all;
-  }, [eventsByCounter, visibleCounters]);
+  }, [eventsByCounter, visibleCounters, period, bounds.start, bounds.end]);
 
   const isCurrentPeriod = useMemo(() => {
+    if (period === "all") return true;
     const nowBounds = getPeriodBounds(period, today);
     return nowBounds.cacheKey === bounds.cacheKey;
   }, [period, today, bounds.cacheKey]);
+
+  const headingLabel =
+    period === "all"
+      ? `${allYearsRange.startYear} – ${allYearsRange.endYear} (All Years)`
+      : bounds.label;
 
   return (
     <div style={{ maxWidth: 960, margin: "0 auto", paddingBottom: 72 }}>
@@ -167,44 +185,48 @@ export function StatisticsView({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <button
-            onClick={() => setAnchor((a) => shiftPeriod(period, a, -1))}
-            title={`Previous ${period}`}
-            style={{
-              background: theme.surface,
-              color: theme.text,
-              border: `1px solid ${theme.border}`,
-              borderRadius: 10,
-              padding: "6px 8px",
-              cursor: "pointer",
-              display: "grid",
-              placeItems: "center",
-            }}
-          >
-            <ChevronLeft size={18} />
-          </button>
+          {period !== "all" && (
+            <button
+              onClick={() => setAnchor((a) => shiftPeriod(period, a, -1))}
+              title={`Previous ${period}`}
+              style={{
+                background: theme.surface,
+                color: theme.text,
+                border: `1px solid ${theme.border}`,
+                borderRadius: 10,
+                padding: "6px 8px",
+                cursor: "pointer",
+                display: "grid",
+                placeItems: "center",
+              }}
+            >
+              <ChevronLeft size={18} />
+            </button>
+          )}
           <h2 style={{ margin: 0, fontSize: 22, fontWeight: 700, color: theme.text }}>
-            {bounds.label}
+            {headingLabel}
           </h2>
-          <button
-            onClick={() => setAnchor((a) => shiftPeriod(period, a, 1))}
-            title={`Next ${period}`}
-            style={{
-              background: theme.surface,
-              color: theme.text,
-              border: `1px solid ${theme.border}`,
-              borderRadius: 10,
-              padding: "6px 8px",
-              cursor: "pointer",
-              display: "grid",
-              placeItems: "center",
-            }}
-          >
-            <ChevronRight size={18} />
-          </button>
+          {period !== "all" && (
+            <button
+              onClick={() => setAnchor((a) => shiftPeriod(period, a, 1))}
+              title={`Next ${period}`}
+              style={{
+                background: theme.surface,
+                color: theme.text,
+                border: `1px solid ${theme.border}`,
+                borderRadius: 10,
+                padding: "6px 8px",
+                cursor: "pointer",
+                display: "grid",
+                placeItems: "center",
+              }}
+            >
+              <ChevronRight size={18} />
+            </button>
+          )}
           {!isCurrentPeriod && (
             <button
-              onClick={() => setAnchor(new Date())}
+              onClick={() => setAnchor(today)}
               style={{
                 background: theme.accentSoft,
                 color: theme.accent,
@@ -271,35 +293,35 @@ export function StatisticsView({
         </div>
       </div>
 
-      {/* WEEK / MONTH / YEAR segmented toggle */}
+      {/* WEEK / MONTH / YEAR / ALL YEARS segmented toggle */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(3, 1fr)",
-          gap: 10,
+          gridTemplateColumns: "repeat(4, 1fr)",
+          gap: 8,
           marginBottom: 16,
         }}
       >
-        {(["week", "month", "year"] as ChartPeriod[]).map((p) => {
-          const active = period === p;
+        {PERIOD_OPTIONS.map((opt) => {
+          const active = period === opt.id;
           return (
             <button
-              key={p}
-              onClick={() => setPeriod(p)}
+              key={opt.id}
+              onClick={() => setPeriod(opt.id)}
               style={{
                 background: active ? theme.pillActiveBg : theme.pillBg,
                 color: active ? theme.pillActiveText : theme.textMuted,
                 border: `1px solid ${active ? theme.pillActiveBg : theme.border}`,
                 borderRadius: 10,
-                padding: "9px 12px",
-                fontSize: 13,
+                padding: "9px 8px",
+                fontSize: 12,
                 fontWeight: 700,
-                letterSpacing: "0.06em",
+                letterSpacing: "0.05em",
                 textTransform: "uppercase",
                 cursor: "pointer",
               }}
             >
-              {p}
+              {opt.label}
             </button>
           );
         })}
@@ -346,7 +368,7 @@ export function StatisticsView({
           }}
         >
           <Loader2 size={24} style={{ animation: "spin 1s linear infinite" }} />
-          <span>Loading {bounds.label} data...</span>
+          <span>Loading history & comparisons...</span>
         </div>
       ) : subTab === "charts" ? (
         <div
@@ -357,7 +379,12 @@ export function StatisticsView({
           }}
         >
           {visibleCounters.map((counter) => {
-            const series = buildChartSeries(period, anchor, eventsByCounter[counter.id] ?? []);
+            const series = buildChartSeries(
+              period,
+              anchor,
+              eventsByCounter[counter.id] ?? [],
+              allYearsRange
+            );
             return (
               <CapsuleBarChart
                 key={counter.id}
@@ -383,7 +410,7 @@ export function StatisticsView({
         >
           {activityFeed.length === 0 ? (
             <div style={{ padding: 40, textAlign: "center", color: theme.textMuted }}>
-              No logged activity in {bounds.label}.
+              No logged activity in {headingLabel}.
             </div>
           ) : (
             <div style={{ display: "grid" }}>
@@ -457,7 +484,7 @@ export function StatisticsView({
                     borderTop: `1px solid ${theme.border}`,
                   }}
                 >
-                  Showing latest 200 of {activityFeed.length.toLocaleString()} events in {bounds.label}
+                  Showing latest 200 of {activityFeed.length.toLocaleString()} events in {headingLabel}
                 </div>
               )}
             </div>

@@ -23,8 +23,10 @@ export function CapsuleBarChart({
   height = 175,
 }: CapsuleBarChartProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const periodWord = period.toUpperCase();
+  const periodWord = period === "all" ? "ALL YEARS" : period.toUpperCase();
+  const avgLabel = series.averageLabel ?? "AVERAGE";
   const isDense = series.bars.length > 14;
+  const showTopValues = period === "all" && series.bars.length <= 12;
   const hoveredBar = hoveredIdx !== null ? series.bars[hoveredIdx] : null;
 
   return (
@@ -90,8 +92,9 @@ export function CapsuleBarChart({
           justifyContent: "space-between",
           alignItems: "center",
           gap: 8,
-          marginBottom: 16,
+          marginBottom: 14,
           minHeight: 20,
+          flexWrap: "wrap",
         }}
       >
         <div
@@ -102,7 +105,7 @@ export function CapsuleBarChart({
             opacity: 0.92,
           }}
         >
-          {periodWord} TOTAL: {formatStatNumber(series.total)} | AVERAGE:{" "}
+          {periodWord} TOTAL: {formatStatNumber(series.total)} | {avgLabel}:{" "}
           {formatStatNumber(series.average)}
         </div>
         {hoveredBar && (
@@ -125,7 +128,7 @@ export function CapsuleBarChart({
         {/* Y-Axis labels */}
         <div
           style={{
-            width: 22,
+            width: 28,
             height,
             display: "flex",
             flexDirection: "column",
@@ -134,23 +137,50 @@ export function CapsuleBarChart({
             fontSize: 11,
             fontWeight: 600,
             opacity: 0.8,
+            paddingTop: showTopValues ? 16 : 0,
             paddingBottom: 2,
             flexShrink: 0,
           }}
         >
           <span>{series.yMax}</span>
-          <span>{series.yMax / 2}</span>
+          <span>{Math.round(series.yMax / 2)}</span>
           <span style={{ opacity: 0 }}>0</span>
         </div>
 
         {/* Bars + X-Axis */}
         <div style={{ flex: 1, minWidth: 0 }}>
+          {showTopValues && (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${series.bars.length}, minmax(0, 1fr))`,
+                gap: 8,
+                marginBottom: 4,
+              }}
+            >
+              {series.bars.map((bar) => (
+                <div
+                  key={`val-${bar.key}`}
+                  style={{
+                    textAlign: "center",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    opacity: bar.value > 0 ? 0.95 : 0.45,
+                    lineHeight: 1,
+                  }}
+                >
+                  {bar.value}
+                </div>
+              ))}
+            </div>
+          )}
+
           <div
             style={{
-              height,
+              height: showTopValues ? height - 16 : height,
               display: "grid",
               gridTemplateColumns: `repeat(${series.bars.length}, minmax(0, 1fr))`,
-              gap: isDense ? 3 : 10,
+              gap: isDense ? 3 : 8,
               alignItems: "stretch",
             }}
           >
@@ -175,7 +205,7 @@ export function CapsuleBarChart({
                 >
                   <div
                     style={{
-                      width: isDense ? "78%" : "52%",
+                      width: isDense ? "78%" : "54%",
                       maxWidth: isDense ? 8 : 22,
                       minWidth: isDense ? 3 : 10,
                       height: "100%",
@@ -210,7 +240,7 @@ export function CapsuleBarChart({
             style={{
               display: "grid",
               gridTemplateColumns: `repeat(${series.bars.length}, minmax(0, 1fr))`,
-              gap: isDense ? 3 : 10,
+              gap: isDense ? 3 : 8,
               marginTop: 8,
             }}
           >
@@ -232,6 +262,71 @@ export function CapsuleBarChart({
           </div>
         </div>
       </div>
+
+      {/* Period Comparison Chips */}
+      {series.comparisons.length > 0 && (
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: "1px solid rgba(255, 255, 255, 0.2)",
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 8,
+          }}
+        >
+          {series.comparisons.map((cmp) => (
+            <div
+              key={cmp.label}
+              title={cmp.title}
+              style={{
+                flex: "1 1 135px",
+                background: "rgba(0, 0, 0, 0.2)",
+                borderRadius: 10,
+                padding: "7px 10px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 2,
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  letterSpacing: "0.04em",
+                  textTransform: "uppercase",
+                  opacity: 0.8,
+                }}
+              >
+                {cmp.label}
+              </span>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "baseline",
+                  justifyContent: "space-between",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: 13, fontWeight: 700 }}>{cmp.valueText}</span>
+                {cmp.deltaText && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      opacity: cmp.trend === "flat" ? 0.78 : 0.96,
+                    }}
+                  >
+                    {cmp.trend === "up" ? "▲ " : cmp.trend === "down" ? "▼ " : ""}
+                    {cmp.deltaText}
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

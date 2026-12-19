@@ -763,107 +763,116 @@ export function CounterDetailModal({
             </div>
           ) : tab === "stats" ? (
             <div>
-              {/* WEEK / MONTH / YEAR toggle */}
+              {/* WEEK / MONTH / YEAR / ALL YEARS toggle */}
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(3, 1fr)",
-                  gap: 8,
+                  gridTemplateColumns: "repeat(4, 1fr)",
+                  gap: 6,
                   marginBottom: 12,
                 }}
               >
-                {(["week", "month", "year"] as ChartPeriod[]).map((p) => {
-                  const active = chartPeriod === p;
+                {(
+                  [
+                    { id: "week", label: "Week" },
+                    { id: "month", label: "Month" },
+                    { id: "year", label: "Year" },
+                    { id: "all", label: "All Yrs" },
+                  ] as Array<{ id: ChartPeriod; label: string }>
+                ).map((opt) => {
+                  const active = chartPeriod === opt.id;
                   return (
                     <button
-                      key={p}
-                      onClick={() => setChartPeriod(p)}
+                      key={opt.id}
+                      onClick={() => setChartPeriod(opt.id)}
                       style={{
                         background: active ? theme.pillActiveBg : theme.pillBg,
                         color: active ? theme.pillActiveText : theme.textMuted,
                         border: `1px solid ${active ? theme.pillActiveBg : theme.border}`,
                         borderRadius: 10,
-                        padding: "8px 10px",
-                        fontSize: 12,
+                        padding: "8px 6px",
+                        fontSize: 11,
                         fontWeight: 700,
-                        letterSpacing: "0.06em",
+                        letterSpacing: "0.05em",
                         textTransform: "uppercase",
                         cursor: "pointer",
                       }}
                     >
-                      {p}
+                      {opt.label}
                     </button>
                   );
                 })}
               </div>
 
               {/* Prev / Next period navigation */}
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  marginBottom: 12,
-                }}
-              >
-                <button
-                  onClick={() => setChartAnchor((a) => shiftPeriod(chartPeriod, a, -1))}
+              {chartPeriod !== "all" && (
+                <div
                   style={{
-                    background: theme.surfaceAlt,
-                    color: theme.text,
-                    border: `1px solid ${theme.border}`,
-                    borderRadius: 8,
-                    padding: "5px 8px",
-                    cursor: "pointer",
                     display: "flex",
+                    justifyContent: "space-between",
                     alignItems: "center",
-                    gap: 4,
-                    fontSize: 12,
-                    fontWeight: 600,
+                    marginBottom: 12,
                   }}
                 >
-                  <ChevronLeft size={16} /> Prev
-                </button>
-                {!isCurrentChartPeriod ? (
                   <button
-                    onClick={() => setChartAnchor(new Date())}
+                    onClick={() => setChartAnchor((a) => shiftPeriod(chartPeriod, a, -1))}
                     style={{
-                      background: theme.accentSoft,
-                      color: theme.accent,
-                      border: "none",
+                      background: theme.surfaceAlt,
+                      color: theme.text,
+                      border: `1px solid ${theme.border}`,
                       borderRadius: 8,
-                      padding: "5px 10px",
-                      fontSize: 12,
-                      fontWeight: 700,
+                      padding: "5px 8px",
                       cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontSize: 12,
+                      fontWeight: 600,
                     }}
                   >
-                    Jump to Current
+                    <ChevronLeft size={16} /> Prev
                   </button>
-                ) : (
-                  <span style={{ fontSize: 12, color: theme.textMuted }}>
-                    {events.length.toLocaleString()} total logged events
-                  </span>
-                )}
-                <button
-                  onClick={() => setChartAnchor((a) => shiftPeriod(chartPeriod, a, 1))}
-                  style={{
-                    background: theme.surfaceAlt,
-                    color: theme.text,
-                    border: `1px solid ${theme.border}`,
-                    borderRadius: 8,
-                    padding: "5px 8px",
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 4,
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
-                >
-                  Next <ChevronRight size={16} />
-                </button>
-              </div>
+                  {!isCurrentChartPeriod ? (
+                    <button
+                      onClick={() => setChartAnchor(today)}
+                      style={{
+                        background: theme.accentSoft,
+                        color: theme.accent,
+                        border: "none",
+                        borderRadius: 8,
+                        padding: "5px 10px",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Jump to Current
+                    </button>
+                  ) : (
+                    <span style={{ fontSize: 12, color: theme.textMuted }}>
+                      {events.length.toLocaleString()} total logged events
+                    </span>
+                  )}
+                  <button
+                    onClick={() => setChartAnchor((a) => shiftPeriod(chartPeriod, a, 1))}
+                    style={{
+                      background: theme.surfaceAlt,
+                      color: theme.text,
+                      border: `1px solid ${theme.border}`,
+                      borderRadius: 8,
+                      padding: "5px 8px",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    Next <ChevronRight size={16} />
+                  </button>
+                </div>
+              )}
 
               <CapsuleBarChart
                 title={chartSeries.periodLabel}

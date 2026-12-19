@@ -19,7 +19,7 @@ import {
 import { db } from "./firebase";
 
 export type ResetPeriod = "none" | "daily" | "weekly" | "monthly" | "yearly";
-export type ChartPeriod = "week" | "month" | "year";
+export type ChartPeriod = "week" | "month" | "year" | "all";
 
 export interface Counter {
   id: string;
@@ -61,12 +61,22 @@ export interface ChartBar {
   tooltipLabel: string;
 }
 
+export interface ChartComparison {
+  label: string;
+  valueText: string;
+  deltaText?: string;
+  trend?: "up" | "down" | "flat";
+  title?: string;
+}
+
 export interface ChartSeries {
   bars: ChartBar[];
   total: number;
   average: number;
+  averageLabel?: string;
   yMax: number;
   periodLabel: string;
+  comparisons: ChartComparison[];
 }
 
 export const COLOR_SWATCHES = [
@@ -217,10 +227,16 @@ export function getPeriodBounds(
     return { start, end, label, cacheKey: `month:${start.getFullYear()}-${start.getMonth() + 1}` };
   }
 
-  const start = new Date(anchor.getFullYear(), 0, 1);
+  if (period === "year") {
+    const start = new Date(anchor.getFullYear(), 0, 1);
+    const end = new Date(anchor.getFullYear() + 1, 0, 1);
+    const label = String(start.getFullYear());
+    return { start, end, label, cacheKey: `year:${start.getFullYear()}` };
+  }
+
+  const start = new Date(2000, 0, 1);
   const end = new Date(anchor.getFullYear() + 1, 0, 1);
-  const label = String(start.getFullYear());
-  return { start, end, label, cacheKey: `year:${start.getFullYear()}` };
+  return { start, end, label: "All Years", cacheKey: "all" };
 }
 
 export function shiftPeriod(period: ChartPeriod, anchor: Date, direction: -1 | 1): Date {
@@ -230,7 +246,10 @@ export function shiftPeriod(period: ChartPeriod, anchor: Date, direction: -1 | 1
   if (period === "month") {
     return new Date(anchor.getFullYear(), anchor.getMonth() + direction, 1);
   }
-  return new Date(anchor.getFullYear() + direction, 0, 1);
+  if (period === "year") {
+    return new Date(anchor.getFullYear() + direction, 0, 1);
+  }
+  return anchor;
 }
 
 function niceYMax(maxVal: number): number {
@@ -244,14 +263,79 @@ function niceYMax(maxVal: number): number {
   return nice * magnitude;
 }
 
+function sumEventsInRange(events: CounterEvent[], start: Date, end: Date): number {
+  let total = 0;
+  for (const evt of events) {
+    if (evt.timestamp >= start && evt.timestamp < end) {
+      total += evt.delta;
+    }
+  }
+  return Math.max(0, total);
+}
+
+function formatDeltaBadge(current: number, baseline: number): {
+  deltaText: string;
+  trend: "up" | "down" | "flat";
+} {
+  const diff = current - baseline;
+  if (Math.abs(diff) < 0.005) {
+    return { deltaText: "same", trend: "flat" };
+  }
+  const sign = diff > 0 ? "+" : "";
+  const diffStr = Number.isInteger(diff) ? `${sign}${diff}` : `${sign}${diff.toFixed(1)}`;
+  if (baseline > 0) {
+    const pct = Math.round((diff / baseline) * 100);
+    return {
+      deltaText: `${diffStr} (${sign}${pct}%)`,
+      trend: diff > 0 ? "up" : "down",
+    };
+  }
+  return {
+    deltaText: diffStr,
+    trend: diff > 0 ? "up" : "down",
+  };
+}
+
+function shortMonthYear(d: Date): string {
+  return `${SHORT_MONTHS[d.getMonth()]} '${String(d.getFullYear()).slice(-2)}`;
+}
+
+function getMonthMetrics(events: CounterEvent[], year: number, month: number, today: Date) {
+  const start = new Date(year, month, 1);
+  const end = new Date(year, month + 1, 1);
+  const total = sumEventsInRange(events, start, end);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const isCurrent = year === today.getFullYear() && month === today.getMonth();
+  const isFuture =
+    year > today.getFullYear() || (year === today.getFullYear() && month > today.getMonth());
+  const elapsedDays = isFuture ? daysInMonth : isCurrent ? today.getDate() : daysInMonth;
+  const dailyAvg = elapsedDays > 0 ? total / elapsedDays : 0;
+  return { start, total, dailyAvg, label: shortMonthYear(start) };
+}
+
 export function buildChartSeries(
   period: ChartPeriod,
   anchor: Date,
-  events: CounterEvent[]
+  events: CounterEvent[],
+  allYearsRange?: { startYear: number; endYear: number }
 ): ChartSeries {
   const { start, end, label } = getPeriodBounds(period, anchor);
   const today = new Date();
   const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+  const prevMonthDate = new Date(anchor.getFullYear(), anchor.getMonth() - 1, 1);
+  const prevMonth = getMonthMetrics(
+    events,
+    prevMonthDate.getFullYear(),
+    prevMonthDate.getMonth(),
+    today
+  );
+  const sameMonthLastYr = getMonthMetrics(
+    events,
+    anchor.getFullYear() - 1,
+    anchor.getMonth(),
+    today
+  );
 
   const bars: ChartBar[] = [];
 
@@ -281,13 +365,50 @@ export function buildChartSeries(
 
     const total = bars.reduce((sum, b) => sum + b.value, 0);
     const divisor = elapsedDays > 0 ? elapsedDays : 7;
+    const average = total / divisor;
     const maxVal = Math.max(0, ...bars.map((b) => b.value));
+
+    const prevWkStart = new Date(start.getFullYear(), start.getMonth(), start.getDate() - 7);
+    const prevWkTotal = sumEventsInRange(events, prevWkStart, start);
+    const prevWkDelta = formatDeltaBadge(total, prevWkTotal);
+    const prevMoAvgDelta = formatDeltaBadge(
+      Number(average.toFixed(2)),
+      Number(prevMonth.dailyAvg.toFixed(2))
+    );
+    const lastYrMoAvgDelta = formatDeltaBadge(
+      Number(average.toFixed(2)),
+      Number(sameMonthLastYr.dailyAvg.toFixed(2))
+    );
+
     return {
       bars,
       total,
-      average: total / divisor,
+      average,
       yMax: niceYMax(maxVal),
       periodLabel: label,
+      comparisons: [
+        {
+          label: "Prev Wk",
+          valueText: String(prevWkTotal),
+          deltaText: prevWkDelta.deltaText,
+          trend: prevWkDelta.trend,
+          title: `Previous week total: ${prevWkTotal}`,
+        },
+        {
+          label: `Prev Mo (${prevMonth.label})`,
+          valueText: `${prevMonth.total} (${prevMonth.dailyAvg.toFixed(1)}/d)`,
+          deltaText: prevMoAvgDelta.deltaText,
+          trend: prevMoAvgDelta.trend,
+          title: `Previous month total: ${prevMonth.total}, daily avg: ${prevMonth.dailyAvg.toFixed(2)}`,
+        },
+        {
+          label: `1 Yr Ago (${sameMonthLastYr.label})`,
+          valueText: `${sameMonthLastYr.total} (${sameMonthLastYr.dailyAvg.toFixed(1)}/d)`,
+          deltaText: lastYrMoAvgDelta.deltaText,
+          trend: lastYrMoAvgDelta.trend,
+          title: `${sameMonthLastYr.label} total: ${sameMonthLastYr.total}, daily avg: ${sameMonthLastYr.dailyAvg.toFixed(2)}`,
+        },
+      ],
     };
   }
 
@@ -319,48 +440,179 @@ export function buildChartSeries(
     const total = bars.reduce((sum, b) => sum + b.value, 0);
     const divisor = elapsedDays > 0 ? elapsedDays : daysInMonth;
     const maxVal = Math.max(0, ...bars.map((b) => b.value));
+
+    const prevMoDelta = formatDeltaBadge(total, prevMonth.total);
+    const lastYrDelta = formatDeltaBadge(total, sameMonthLastYr.total);
+
     return {
       bars,
       total,
       average: total / divisor,
       yMax: niceYMax(maxVal),
       periodLabel: label,
+      comparisons: [
+        {
+          label: `Prev Mo (${prevMonth.label})`,
+          valueText: String(prevMonth.total),
+          deltaText: prevMoDelta.deltaText,
+          trend: prevMoDelta.trend,
+          title: `Previous month (${prevMonth.label}): ${prevMonth.total}`,
+        },
+        {
+          label: `1 Yr Ago (${sameMonthLastYr.label})`,
+          valueText: String(sameMonthLastYr.total),
+          deltaText: lastYrDelta.deltaText,
+          trend: lastYrDelta.trend,
+          title: `Same month last year (${sameMonthLastYr.label}): ${sameMonthLastYr.total}`,
+        },
+      ],
     };
   }
 
-  // Year view: 12 monthly bars
-  const totalsByMonth = new Array<number>(12).fill(0);
-  for (const evt of events) {
-    if (evt.timestamp >= start && evt.timestamp < end) {
-      totalsByMonth[evt.timestamp.getMonth()] += evt.delta;
+  if (period === "year") {
+    const totalsByMonth = new Array<number>(12).fill(0);
+    for (const evt of events) {
+      if (evt.timestamp >= start && evt.timestamp < end) {
+        totalsByMonth[evt.timestamp.getMonth()] += evt.delta;
+      }
     }
+
+    const currentYear = today.getFullYear();
+    const targetYear = start.getFullYear();
+    const elapsedMonths =
+      targetYear < currentYear ? 12 : targetYear === currentYear ? today.getMonth() + 1 : 0;
+
+    for (let m = 0; m < 12; m++) {
+      const val = Math.max(0, totalsByMonth[m]);
+      bars.push({
+        key: `${targetYear}-${String(m + 1).padStart(2, "0")}`,
+        label: MONTH_INITIALS[m],
+        showLabel: true,
+        value: val,
+        tooltipLabel: `${MONTH_NAMES[m]} ${targetYear}`,
+      });
+    }
+
+    const total = bars.reduce((sum, b) => sum + b.value, 0);
+    const divisor = elapsedMonths > 0 ? elapsedMonths : 12;
+    const maxVal = Math.max(0, ...bars.map((b) => b.value));
+
+    const prevYrStart = new Date(targetYear - 1, 0, 1);
+    const prevYrTotal = sumEventsInRange(events, prevYrStart, start);
+    const prevYrDelta = formatDeltaBadge(total, prevYrTotal);
+
+    const refMonthIdx = targetYear === currentYear ? today.getMonth() : 11;
+    const refMonthTotal = Math.max(0, totalsByMonth[refMonthIdx]);
+    const yearPrevMonthDate = new Date(targetYear, refMonthIdx - 1, 1);
+    const yearPrevMonth = getMonthMetrics(
+      events,
+      yearPrevMonthDate.getFullYear(),
+      yearPrevMonthDate.getMonth(),
+      today
+    );
+    const yearSameMonthLastYr = getMonthMetrics(events, targetYear - 1, refMonthIdx, today);
+    const refMonthLabel = shortMonthYear(new Date(targetYear, refMonthIdx, 1));
+    const refVsPrevMo = formatDeltaBadge(refMonthTotal, yearPrevMonth.total);
+    const refVsLastYrMo = formatDeltaBadge(refMonthTotal, yearSameMonthLastYr.total);
+
+    return {
+      bars,
+      total,
+      average: total / divisor,
+      averageLabel: "AVG/MO",
+      yMax: niceYMax(maxVal),
+      periodLabel: label,
+      comparisons: [
+        {
+          label: `Prev Yr (${targetYear - 1})`,
+          valueText: String(prevYrTotal),
+          deltaText: prevYrDelta.deltaText,
+          trend: prevYrDelta.trend,
+          title: `${targetYear} (${total}) vs ${targetYear - 1} (${prevYrTotal})`,
+        },
+        {
+          label: `Prev Mo (${yearPrevMonth.label})`,
+          valueText: String(yearPrevMonth.total),
+          deltaText: refVsPrevMo.deltaText,
+          trend: refVsPrevMo.trend,
+          title: `${refMonthLabel} (${refMonthTotal}) vs ${yearPrevMonth.label} (${yearPrevMonth.total})`,
+        },
+        {
+          label: `1 Yr Ago (${yearSameMonthLastYr.label})`,
+          valueText: String(yearSameMonthLastYr.total),
+          deltaText: refVsLastYrMo.deltaText,
+          trend: refVsLastYrMo.trend,
+          title: `${refMonthLabel} (${refMonthTotal}) vs ${yearSameMonthLastYr.label} (${yearSameMonthLastYr.total})`,
+        },
+      ],
+    };
   }
 
-  const currentYear = today.getFullYear();
-  const targetYear = start.getFullYear();
-  const elapsedMonths =
-    targetYear < currentYear ? 12 : targetYear === currentYear ? today.getMonth() + 1 : 0;
+  // All Years view: one bar per year
+  const totalsByYear = new Map<number, number>();
+  let minEvtYear = today.getFullYear();
+  let maxEvtYear = today.getFullYear();
+  for (const evt of events) {
+    const y = evt.timestamp.getFullYear();
+    totalsByYear.set(y, (totalsByYear.get(y) ?? 0) + evt.delta);
+    if (y < minEvtYear) minEvtYear = y;
+    if (y > maxEvtYear) maxEvtYear = y;
+  }
 
-  for (let m = 0; m < 12; m++) {
-    const val = Math.max(0, totalsByMonth[m]);
+  const startYear = allYearsRange?.startYear ?? minEvtYear;
+  const endYear = allYearsRange?.endYear ?? Math.max(maxEvtYear, today.getFullYear());
+  const useShortYear = endYear - startYear + 1 > 5;
+
+  let bestYear = startYear;
+  let bestVal = -1;
+  for (let y = startYear; y <= endYear; y++) {
+    const val = Math.max(0, totalsByYear.get(y) ?? 0);
+    if (val > bestVal) {
+      bestVal = val;
+      bestYear = y;
+    }
     bars.push({
-      key: `${targetYear}-${String(m + 1).padStart(2, "0")}`,
-      label: MONTH_INITIALS[m],
+      key: String(y),
+      label: useShortYear ? `'${String(y).slice(-2)}` : String(y),
       showLabel: true,
       value: val,
-      tooltipLabel: `${MONTH_NAMES[m]} ${targetYear}`,
+      tooltipLabel: `${y}`,
     });
   }
 
   const total = bars.reduce((sum, b) => sum + b.value, 0);
-  const divisor = elapsedMonths > 0 ? elapsedMonths : 12;
+  const activeYears = bars.filter((b) => b.value > 0).length;
+  const divisor = activeYears > 0 ? activeYears : Math.max(1, bars.length);
   const maxVal = Math.max(0, ...bars.map((b) => b.value));
+
+  const latestVal = Math.max(0, totalsByYear.get(endYear) ?? 0);
+  const prevEndVal = Math.max(0, totalsByYear.get(endYear - 1) ?? 0);
+  const latestVsPrev = formatDeltaBadge(latestVal, prevEndVal);
+
+  const comparisons: ChartComparison[] = [];
+  if (bestVal > 0) {
+    comparisons.push({
+      label: `Best Year (${bestYear})`,
+      valueText: String(bestVal),
+    });
+  }
+  if (endYear > startYear) {
+    comparisons.push({
+      label: `${endYear} vs ${endYear - 1}`,
+      valueText: `${latestVal} vs ${prevEndVal}`,
+      deltaText: latestVsPrev.deltaText,
+      trend: latestVsPrev.trend,
+    });
+  }
+
   return {
     bars,
     total,
     average: total / divisor,
+    averageLabel: "AVG/YR",
     yMax: niceYMax(maxVal),
-    periodLabel: label,
+    periodLabel: startYear === endYear ? String(endYear) : `${startYear} – ${endYear}`,
+    comparisons,
   };
 }
 
