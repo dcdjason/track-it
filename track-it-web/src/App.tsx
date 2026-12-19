@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import {
   addDoc,
@@ -13,6 +13,10 @@ import {
 } from "firebase/firestore";
 import {
   BarChart3,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
   Lock,
   LogOut,
   Minus,
@@ -31,10 +35,14 @@ import {
   ADMIN_EMAIL,
   COLOR_SWATCHES,
   deleteCounterWithSubcollections,
+  fetchCounterEventsInRange,
+  isSameDay,
   loadAndSyncUserProfile,
   needsReset,
+  recordCounterDayDelta,
   saveUserThemePreference,
   STARTER_TEMPLATES,
+  toDateKey,
   type Counter,
   type ResetPeriod,
   type StarterTemplate,
@@ -53,7 +61,34 @@ function getInitialTheme(): ThemeMode {
   return "dark";
 }
 
+function formatDateBarLabel(date: Date, today: Date): string {
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const formatted = date.toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
+  });
+  if (isSameDay(date, today)) return `Today · ${formatted}`;
+  if (isSameDay(date, yesterday)) return `Yesterday · ${formatted}`;
+  return formatted;
+}
+
+function formatShortDayBadge(date: Date): string {
+  return date
+    .toLocaleDateString(undefined, { month: "short", day: "numeric" })
+    .toUpperCase();
+}
+
 export default function App() {
+  const [today] = useState<Date>(() => new Date());
+  const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
+  const [dayCounts, setDayCounts] = useState<Record<string, number>>({});
+  const [loadedDayKey, setLoadedDayKey] = useState<string | null>(null);
+  const [dayRefreshTick, setDayRefreshTick] = useState(0);
+  const dayCacheRef = useRef<Map<string, Record<string, number>>>(new Map());
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
+
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -182,6 +217,63 @@ export default function App() {
     [user, accessDenied, counters]
   );
 
+  const selectedDateKey = useMemo(() => toDateKey(selectedDate), [selectedDate]);
+  const todayKey = useMemo(() => toDateKey(today), [today]);
+  const isViewingToday = selectedDateKey === todayKey;
+  const counterIdsKey = useMemo(() => userCounters.map((c) => c.id).join(","), [userCounters]);
+  const activeDayCacheKey = `${selectedDateKey}::${counterIdsKey}::${dayRefreshTick}`;
+  const loadingSelectedDay = !isViewingToday && loadedDayKey !== activeDayCacheKey;
+
+  useEffect(() => {
+    if (!user || accessDenied || isViewingToday || userCounters.length === 0) return;
+
+    const cached = dayCacheRef.current.get(activeDayCacheKey);
+    if (cached) {
+      let cancelled = false;
+      Promise.resolve().then(() => {
+        if (cancelled) return;
+        setDayCounts(cached);
+        setLoadedDayKey(activeDayCacheKey);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let cancelled = false;
+    const dayStart = new Date(
+      selectedDate.getFullYear(),
+      selectedDate.getMonth(),
+      selectedDate.getDate()
+    );
+    const dayEnd = new Date(
+      selectedDate.getFullYear(),
+      selectedDate.getMonth(),
+      selectedDate.getDate() + 1
+    );
+
+    Promise.all(
+      userCounters.map(async (c) => {
+        const evts = await fetchCounterEventsInRange(user.uid, c.id, dayStart, dayEnd);
+        const sum = evts.reduce((acc, e) => acc + e.delta, 0);
+        return [c.id, Math.max(0, sum)] as const;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const map: Record<string, number> = {};
+      for (const [id, total] of entries) {
+        map[id] = total;
+      }
+      dayCacheRef.current.set(activeDayCacheKey, map);
+      setDayCounts(map);
+      setLoadedDayKey(activeDayCacheKey);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, accessDenied, isViewingToday, userCounters, selectedDate, activeDayCacheKey]);
+
   const groups = useMemo(() => {
     const names = new Set<string>();
     for (const c of userCounters) {
@@ -226,6 +318,25 @@ export default function App() {
 
   const handleTap = async (counter: Counter, direction: 1 | -1) => {
     if (!user) return;
+
+    if (!isViewingToday) {
+      const currentDayVal = dayCounts[counter.id] ?? 0;
+      const delta =
+        direction === 1
+          ? counter.step
+          : -Math.min(counter.step, currentDayVal);
+      if (delta === 0) return;
+
+      const nextVal = Math.max(0, currentDayVal + delta);
+      setDayCounts((prev) => {
+        const updated = { ...prev, [counter.id]: nextVal };
+        dayCacheRef.current.set(activeDayCacheKey, updated);
+        return updated;
+      });
+      await recordCounterDayDelta(user.uid, counter, selectedDate, delta);
+      return;
+    }
+
     const delta = counter.step * direction;
     const counterRef = doc(db, "users", user.uid, "counters", counter.id);
 
@@ -241,10 +352,39 @@ export default function App() {
 
   const handleManualReset = async (counter: Counter) => {
     if (!user) return;
+
+    if (!isViewingToday) {
+      const currentDayVal = dayCounts[counter.id] ?? 0;
+      if (currentDayVal === 0) return;
+      setDayCounts((prev) => {
+        const updated = { ...prev, [counter.id]: 0 };
+        dayCacheRef.current.set(activeDayCacheKey, updated);
+        return updated;
+      });
+      await recordCounterDayDelta(user.uid, counter, selectedDate, -currentDayVal);
+      return;
+    }
+
     await updateDoc(doc(db, "users", user.uid, "counters", counter.id), {
       currentCount: 0,
       lastResetAt: serverTimestamp(),
     });
+  };
+
+  const shiftSelectedDay = (deltaDays: number) => {
+    setSelectedDate((prev) => {
+      const next = new Date(prev.getFullYear(), prev.getMonth(), prev.getDate() + deltaDays);
+      if (toDateKey(next) > todayKey) return today;
+      return next;
+    });
+  };
+
+  const handleDateInputChange = (val: string) => {
+    if (!val) return;
+    const [y, m, d] = val.split("-").map(Number);
+    if (!y || !m || !d) return;
+    const picked = new Date(y, m - 1, d);
+    setSelectedDate(toDateKey(picked) > todayKey ? today : picked);
   };
 
   const handleDelete = async (counter: Counter) => {
@@ -692,6 +832,155 @@ export default function App() {
             </form>
           )}
 
+          {/* Main-screen Day Switcher Bar */}
+          {userCounters.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 10,
+                background: theme.surface,
+                border: `1px solid ${isViewingToday ? theme.border : theme.accent}`,
+                borderRadius: 14,
+                padding: "10px 14px",
+                marginBottom: 18,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  onClick={() => shiftSelectedDay(-1)}
+                  title="Previous day"
+                  style={{
+                    background: theme.surfaceAlt,
+                    color: theme.text,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: 9,
+                    padding: "6px 8px",
+                    cursor: "pointer",
+                    display: "grid",
+                    placeItems: "center",
+                  }}
+                >
+                  <ChevronLeft size={18} />
+                </button>
+
+                <label
+                  title="Pick any date"
+                  onClick={() => {
+                    try {
+                      dateInputRef.current?.showPicker?.();
+                    } catch {
+                      // fallback to native input focus
+                    }
+                  }}
+                  style={{
+                    position: "relative",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 8,
+                    background: isViewingToday ? theme.surfaceAlt : theme.accentSoft,
+                    color: isViewingToday ? theme.text : theme.accent,
+                    border: `1px solid ${isViewingToday ? theme.border : theme.accent}`,
+                    borderRadius: 10,
+                    padding: "6px 12px",
+                    fontWeight: 700,
+                    fontSize: 14,
+                    cursor: "pointer",
+                  }}
+                >
+                  <Calendar size={15} />
+                  <span>{formatDateBarLabel(selectedDate, today)}</span>
+                  <input
+                    ref={dateInputRef}
+                    type="date"
+                    value={selectedDateKey}
+                    max={todayKey}
+                    onChange={(e) => handleDateInputChange(e.target.value)}
+                    aria-label="Choose date"
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      opacity: 0,
+                      cursor: "pointer",
+                      width: "100%",
+                      height: "100%",
+                    }}
+                  />
+                </label>
+
+                <button
+                  onClick={() => shiftSelectedDay(1)}
+                  disabled={isViewingToday}
+                  title="Next day"
+                  style={{
+                    background: theme.surfaceAlt,
+                    color: theme.text,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: 9,
+                    padding: "6px 8px",
+                    cursor: isViewingToday ? "not-allowed" : "pointer",
+                    opacity: isViewingToday ? 0.4 : 1,
+                    display: "grid",
+                    placeItems: "center",
+                  }}
+                >
+                  <ChevronRight size={18} />
+                </button>
+
+                {loadingSelectedDay && (
+                  <Loader2
+                    size={16}
+                    color={theme.accent}
+                    style={{ animation: "spin 1s linear infinite", marginLeft: 4 }}
+                  />
+                )}
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {isViewingToday ? (
+                  <button
+                    onClick={() => shiftSelectedDay(-1)}
+                    style={{
+                      background: theme.surfaceAlt,
+                      color: theme.textMuted,
+                      border: `1px solid ${theme.border}`,
+                      borderRadius: 8,
+                      padding: "6px 11px",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Yesterday
+                  </button>
+                ) : (
+                  <>
+                    <span style={{ fontSize: 12, color: theme.textMuted }}>
+                      Day counts · taps log here
+                    </span>
+                    <button
+                      onClick={() => setSelectedDate(today)}
+                      style={{
+                        background: theme.accent,
+                        color: "#FFFFFF",
+                        border: "none",
+                        borderRadius: 8,
+                        padding: "6px 12px",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Back to Today
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           {groups.length > 0 && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 18 }}>
               {["ALL", ...groups, "UNGROUPED"].map((g) => {
@@ -842,13 +1131,29 @@ export default function App() {
 
                   <div style={{ margin: "12px 0" }}>
                     <div style={{ fontSize: 44, fontWeight: 800, lineHeight: 1 }}>
-                      {c.currentCount}
-                      {c.goal ? (
-                        <span style={{ fontSize: 18, fontWeight: 500, opacity: 0.8 }}>
-                          {" "}
-                          / {c.goal}
-                        </span>
-                      ) : null}
+                      {isViewingToday ? (
+                        <>
+                          {c.currentCount}
+                          {c.goal ? (
+                            <span style={{ fontSize: 18, fontWeight: 500, opacity: 0.8 }}>
+                              {" "}
+                              / {c.goal}
+                            </span>
+                          ) : null}
+                        </>
+                      ) : loadingSelectedDay ? (
+                        "…"
+                      ) : (
+                        <>
+                          {dayCounts[c.id] ?? 0}
+                          {c.resetPeriod === "daily" && c.goal ? (
+                            <span style={{ fontSize: 18, fontWeight: 500, opacity: 0.8 }}>
+                              {" "}
+                              / {c.goal}
+                            </span>
+                          ) : null}
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -875,7 +1180,7 @@ export default function App() {
                           {c.group}
                         </span>
                       )}
-                      {c.resetPeriod !== "none" && (
+                      {!isViewingToday ? (
                         <span
                           style={{
                             fontSize: 11,
@@ -885,8 +1190,22 @@ export default function App() {
                             borderRadius: 99,
                           }}
                         >
-                          {c.resetPeriod}
+                          {formatShortDayBadge(selectedDate)}
                         </span>
+                      ) : (
+                        c.resetPeriod !== "none" && (
+                          <span
+                            style={{
+                              fontSize: 11,
+                              textTransform: "uppercase",
+                              background: "rgba(0,0,0,0.25)",
+                              padding: "3px 8px",
+                              borderRadius: 99,
+                            }}
+                          >
+                            {c.resetPeriod}
+                          </span>
+                        )
                       )}
                     </div>
                   </div>
@@ -902,6 +1221,11 @@ export default function App() {
           uid={user.uid}
           counter={activeCounter}
           theme={theme}
+          initialDate={selectedDate}
+          onDataChanged={() => {
+            dayCacheRef.current.clear();
+            setDayRefreshTick((t) => t + 1);
+          }}
           onClose={() => setActiveCounterId(null)}
         />
       )}

@@ -43,6 +43,8 @@ interface CounterDetailModalProps {
   uid: string;
   counter: Counter;
   theme: ThemePalette;
+  initialDate?: Date;
+  onDataChanged?: () => void;
   onClose: () => void;
 }
 
@@ -68,6 +70,8 @@ export function CounterDetailModal({
   uid,
   counter,
   theme,
+  initialDate,
+  onDataChanged,
   onClose,
 }: CounterDetailModalProps) {
   const [tab, setTab] = useState<DetailTab>("calendar");
@@ -80,10 +84,11 @@ export function CounterDetailModal({
   const loading = loadedCounterId !== counter.id;
 
   // Selected date & calendar viewing month
-  const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
-  const [calendarMonth, setCalendarMonth] = useState<Date>(
-    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1)
-  );
+  const [selectedDate, setSelectedDate] = useState<Date>(() => initialDate ?? new Date());
+  const [calendarMonth, setCalendarMonth] = useState<Date>(() => {
+    const base = initialDate ?? new Date();
+    return new Date(base.getFullYear(), base.getMonth(), 1);
+  });
 
   // Exact number (#) inline input
   const [showExactInput, setShowExactInput] = useState(false);
@@ -91,7 +96,7 @@ export function CounterDetailModal({
 
   // Stats tab controls
   const [chartPeriod, setChartPeriod] = useState<ChartPeriod>("week");
-  const [chartAnchor, setChartAnchor] = useState<Date>(() => new Date());
+  const [chartAnchor, setChartAnchor] = useState<Date>(() => initialDate ?? new Date());
 
   // Notes tab controls
   const [newNoteText, setNewNoteText] = useState("");
@@ -148,6 +153,7 @@ export function CounterDetailModal({
       const created = await recordCounterDayDelta(uid, counter, selectedDate, delta);
       if (created) {
         setEvents((prev) => [...prev, created]);
+        onDataChanged?.();
       }
     } finally {
       setSavingDay(false);
