@@ -638,8 +638,17 @@ export function formatTimeSince(lastEvent: Date | null | undefined, now: Date): 
     const minLabel = `${mins} ${mins === 1 ? "min" : "mins"}`;
     return `${hrLabel}, ${minLabel} ago`;
   }
-  const days = Math.floor(totalMins / 1440);
-  return `${days} ${days === 1 ? "day" : "days"} ago`;
+
+  // Once >= 24 hours have elapsed, count local calendar days so Friday -> Sunday is "2 days ago"
+  // even if < 48 exact hours have passed.
+  const startOfNow = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfEvent = new Date(
+    lastEvent.getFullYear(),
+    lastEvent.getMonth(),
+    lastEvent.getDate()
+  ).getTime();
+  const calendarDays = Math.max(1, Math.round((startOfNow - startOfEvent) / 86_400_000));
+  return `${calendarDays} ${calendarDays === 1 ? "day" : "days"} ago`;
 }
 
 export async function syncLatestEventTimestamp(
@@ -649,25 +658,64 @@ export async function syncLatestEventTimestamp(
   const q = query(
     collection(db, "users", uid, "counters", counterId, "events"),
     orderBy("timestamp", "desc"),
-    limit(15)
+    limit(60)
   );
   const snap = await getDocs(q);
-  let latestPositive: Date | null = null;
+
+  // Track net total per calendar day so undone (+1 / -1) days don't count as logged
+  const dayStats = new Map<string, { net: number; latestPositive: Date | null }>();
   snap.forEach((docSnap) => {
-    if (latestPositive) return;
     const data = docSnap.data();
     const delta = typeof data.delta === "number" ? data.delta : 1;
     const ts = data.timestamp instanceof Timestamp ? data.timestamp.toDate() : null;
-    if (ts && delta > 0) {
-      latestPositive = ts;
+    if (!ts) return;
+    const key = toDateKey(ts);
+    const entry = dayStats.get(key) ?? { net: 0, latestPositive: null };
+    entry.net += delta;
+    if (delta > 0 && (!entry.latestPositive || ts > entry.latestPositive)) {
+      entry.latestPositive = ts;
     }
+    dayStats.set(key, entry);
   });
+
+  // Find the most recent calendar day with net > 0
+  let latestActive: Date | null = null;
+  const sortedDays = Array.from(dayStats.entries()).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+  for (const [, stat] of sortedDays) {
+    if (stat.net > 0 && stat.latestPositive) {
+      latestActive = stat.latestPositive;
+      break;
+    }
+  }
+
+  // Fallback if all 60 recent events netted to 0: check full history
+  if (!latestActive && snap.size === 60) {
+    const allEvents = await fetchAllCounterEvents(uid, counterId);
+    const fullDayStats = new Map<string, { net: number; latestPositive: Date | null }>();
+    for (const evt of allEvents) {
+      const key = toDateKey(evt.timestamp);
+      const entry = fullDayStats.get(key) ?? { net: 0, latestPositive: null };
+      entry.net += evt.delta;
+      if (evt.delta > 0 && (!entry.latestPositive || evt.timestamp > entry.latestPositive)) {
+        entry.latestPositive = evt.timestamp;
+      }
+      fullDayStats.set(key, entry);
+    }
+    const sortedFull = Array.from(fullDayStats.entries()).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+    for (const [, stat] of sortedFull) {
+      if (stat.net > 0 && stat.latestPositive) {
+        latestActive = stat.latestPositive;
+        break;
+      }
+    }
+  }
 
   await updateDoc(doc(db, "users", uid, "counters", counterId), {
-    lastEventAt: latestPositive ? Timestamp.fromDate(latestPositive) : null,
+    lastEventAt: latestActive ? Timestamp.fromDate(latestActive) : null,
+    lastEventSyncV2: true,
   });
 
-  return latestPositive;
+  return latestActive;
 }
 
 export async function fetchCounterEventsInRange(
@@ -757,6 +805,9 @@ export async function recordCounterDayDelta(
   }
   if (Object.keys(updates).length > 0) {
     await updateDoc(doc(db, "users", uid, "counters", counter.id), updates);
+  }
+  if (delta < 0) {
+    await syncLatestEventTimestamp(uid, counter.id);
   }
 
   return {

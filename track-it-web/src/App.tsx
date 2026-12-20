@@ -200,7 +200,10 @@ export default function App() {
             createdAt: data.createdAt ?? null,
           };
 
-          if (data.lastEventAt === undefined && !syncedLastEventRef.current.has(item.id)) {
+          if (
+            (data.lastEventAt === undefined || !data.lastEventSyncV2) &&
+            !syncedLastEventRef.current.has(item.id)
+          ) {
             syncedLastEventRef.current.add(item.id);
             void syncLatestEventTimestamp(user.uid, item.id);
           }
@@ -376,6 +379,9 @@ export default function App() {
       delta,
       timestamp: serverTimestamp(),
     });
+    if (delta < 0) {
+      await syncLatestEventTimestamp(user.uid, counter.id);
+    }
     setNow(new Date());
   };
 
