@@ -928,6 +928,23 @@ export async function saveUserThemePreference(
   await setDoc(doc(db, "users", uid), { theme }, { merge: true });
 }
 
+export async function saveCounterOrders(
+  uid: string,
+  orderedCounterIds: string[]
+): Promise<void> {
+  const BATCH_SIZE = 400;
+  for (let i = 0; i < orderedCounterIds.length; i += BATCH_SIZE) {
+    const batch = writeBatch(db);
+    const slice = orderedCounterIds.slice(i, i + BATCH_SIZE);
+    slice.forEach((counterId, idx) => {
+      batch.update(doc(db, "users", uid, "counters", counterId), {
+        order: i + idx,
+      });
+    });
+    await batch.commit();
+  }
+}
+
 export interface StarterTemplate {
   title: string;
   icon: string;

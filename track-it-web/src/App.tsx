@@ -30,6 +30,7 @@ import {
   Moon,
   Plus,
   RotateCcw,
+  Settings,
   Sun,
   Trash2,
   UserPlus,
@@ -37,6 +38,7 @@ import {
 import { CounterDetailModal } from "./CounterDetailModal";
 import { auth, db, googleProvider } from "./firebase";
 import { InvitesModal } from "./InvitesModal";
+import { SettingsModal } from "./SettingsModal";
 import { StatisticsView } from "./StatisticsView";
 import {
   ADMIN_EMAIL,
@@ -109,6 +111,7 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(getInitialTheme);
   const [showAdd, setShowAdd] = useState(false);
   const [showInvites, setShowInvites] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<string>("ALL");
   const [activeCounterId, setActiveCounterId] = useState<string | null>(null);
   const [addingStarter, setAddingStarter] = useState<string | null>(null);
@@ -326,6 +329,12 @@ export default function App() {
     e.preventDefault();
     if (!user || !title.trim()) return;
 
+    const maxOrder = userCounters.reduce(
+      (max, c) => (typeof c.order === "number" && c.order > max ? c.order : max),
+      -1
+    );
+    const nextOrder = maxOrder >= 0 ? maxOrder + 1 : userCounters.length;
+
     await addDoc(collection(db, "users", user.uid, "counters"), {
       title: title.trim(),
       icon: icon.trim() || "✅",
@@ -333,6 +342,7 @@ export default function App() {
       step: Number(step) || 1,
       goal: goal ? Number(goal) : null,
       group: group.trim() || null,
+      order: nextOrder,
       resetPeriod,
       currentCount: 0,
       lastResetAt: serverTimestamp(),
@@ -436,6 +446,12 @@ export default function App() {
     if (!user || addingStarter) return;
     setAddingStarter(tpl.title);
     try {
+      const maxOrder = userCounters.reduce(
+        (max, c) => (typeof c.order === "number" && c.order > max ? c.order : max),
+        -1
+      );
+      const nextOrder = maxOrder >= 0 ? maxOrder + 1 : userCounters.length;
+
       await addDoc(collection(db, "users", user.uid, "counters"), {
         title: tpl.title,
         icon: tpl.icon,
@@ -443,6 +459,7 @@ export default function App() {
         step: tpl.step,
         goal: tpl.goal,
         group: tpl.group,
+        order: nextOrder,
         resetPeriod: tpl.resetPeriod,
         currentCount: 0,
         lastResetAt: serverTimestamp(),
@@ -694,6 +711,24 @@ export default function App() {
                 <BarChart3 size={17} /> Statistics
               </button>
               <button
+                onClick={() => setShowSettings(true)}
+                title="Settings & card order"
+                style={{
+                  background: theme.surface,
+                  color: theme.text,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: 10,
+                  padding: "10px 14px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                <Settings size={17} /> Settings
+              </button>
+              <button
                 onClick={() => setShowAdd((v) => !v)}
                 style={{
                   background: theme.accent,
@@ -876,32 +911,21 @@ export default function App() {
           {/* Main-screen Day Switcher Bar */}
           {userCounters.length > 0 && (
             <div
+              className="day-switcher-bar"
               style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: 10,
                 background: theme.surface,
                 border: `1px solid ${isViewingToday ? theme.border : theme.accent}`,
-                borderRadius: 14,
-                padding: "10px 14px",
-                marginBottom: 18,
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div className="day-switcher-controls">
                 <button
                   onClick={() => shiftSelectedDay(-1)}
                   title="Previous day"
+                  className="day-switcher-nav-btn"
                   style={{
                     background: theme.surfaceAlt,
                     color: theme.text,
                     border: `1px solid ${theme.border}`,
-                    borderRadius: 9,
-                    padding: "6px 8px",
-                    cursor: "pointer",
-                    display: "grid",
-                    placeItems: "center",
                   }}
                 >
                   <ChevronLeft size={18} />
@@ -909,6 +933,7 @@ export default function App() {
 
                 <label
                   title="Pick any date"
+                  className="day-switcher-date"
                   onClick={() => {
                     try {
                       dateInputRef.current?.showPicker?.();
@@ -917,22 +942,15 @@ export default function App() {
                     }
                   }}
                   style={{
-                    position: "relative",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 8,
                     background: isViewingToday ? theme.surfaceAlt : theme.accentSoft,
                     color: isViewingToday ? theme.text : theme.accent,
                     border: `1px solid ${isViewingToday ? theme.border : theme.accent}`,
-                    borderRadius: 10,
-                    padding: "6px 12px",
-                    fontWeight: 700,
-                    fontSize: 14,
-                    cursor: "pointer",
                   }}
                 >
-                  <Calendar size={15} />
-                  <span>{formatDateBarLabel(selectedDate, today)}</span>
+                  <Calendar size={15} style={{ flexShrink: 0 }} />
+                  <span className="day-switcher-date-text">
+                    {formatDateBarLabel(selectedDate, today)}
+                  </span>
                   <input
                     ref={dateInputRef}
                     type="date"
@@ -955,16 +973,13 @@ export default function App() {
                   onClick={() => shiftSelectedDay(1)}
                   disabled={isViewingToday}
                   title="Next day"
+                  className="day-switcher-nav-btn"
                   style={{
                     background: theme.surfaceAlt,
                     color: theme.text,
                     border: `1px solid ${theme.border}`,
-                    borderRadius: 9,
-                    padding: "6px 8px",
                     cursor: isViewingToday ? "not-allowed" : "pointer",
                     opacity: isViewingToday ? 0.4 : 1,
-                    display: "grid",
-                    placeItems: "center",
                   }}
                 >
                   <ChevronRight size={18} />
@@ -974,49 +989,38 @@ export default function App() {
                   <Loader2
                     size={16}
                     color={theme.accent}
-                    style={{ animation: "spin 1s linear infinite", marginLeft: 4 }}
+                    style={{ animation: "spin 1s linear infinite", marginLeft: 2, flexShrink: 0 }}
                   />
                 )}
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div className="day-switcher-action">
                 {isViewingToday ? (
                   <button
                     onClick={() => shiftSelectedDay(-1)}
+                    className="day-switcher-action-btn"
                     style={{
                       background: theme.surfaceAlt,
                       color: theme.textMuted,
                       border: `1px solid ${theme.border}`,
-                      borderRadius: 8,
-                      padding: "6px 11px",
-                      fontSize: 12,
                       fontWeight: 600,
-                      cursor: "pointer",
                     }}
                   >
                     Yesterday
                   </button>
                 ) : (
-                  <>
-                    <span style={{ fontSize: 12, color: theme.textMuted }}>
-                      Day counts · taps log here
-                    </span>
-                    <button
-                      onClick={() => setSelectedDate(today)}
-                      style={{
-                        background: theme.accent,
-                        color: "#FFFFFF",
-                        border: "none",
-                        borderRadius: 8,
-                        padding: "6px 12px",
-                        fontSize: 12,
-                        fontWeight: 700,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Back to Today
-                    </button>
-                  </>
+                  <button
+                    onClick={() => setSelectedDate(today)}
+                    className="day-switcher-action-btn"
+                    style={{
+                      background: theme.accent,
+                      color: "#FFFFFF",
+                      border: "none",
+                      fontWeight: 700,
+                    }}
+                  >
+                    Back to Today
+                  </button>
                 )}
               </div>
             </div>
@@ -1253,6 +1257,17 @@ export default function App() {
           adminEmail={user.email}
           theme={theme}
           onClose={() => setShowInvites(false)}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          uid={user.uid}
+          counters={userCounters}
+          theme={theme}
+          themeMode={themeMode}
+          onToggleTheme={toggleTheme}
+          onClose={() => setShowSettings(false)}
         />
       )}
     </div>
